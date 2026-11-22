@@ -326,6 +326,10 @@ export function attachTelegramAdminBot(
   }
 
   function getBaseUrl(): string {
+    const cfEdge = stripWrappingQuotes(process.env.CLOUDFLARE_WORKER_URL || '').replace(/\/+$/, '');
+    if (cfEdge.startsWith('https://') || cfEdge.startsWith('http://')) {
+      return cfEdge;
+    }
     return externalUrl || 'https://YOUR-API-DOMAIN';
   }
 

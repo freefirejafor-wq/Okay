@@ -26,6 +26,26 @@ export function isCloudflareEdgeEnabled(): boolean {
   return getCloudflareWorkerBaseUrl().length > 0;
 }
 
+/**
+ * MovieBox's Alibaba Cloud Tengine video CDN (`*.hakunaymatata.com`) returns HTTP 427 Forbidden
+ * specifically to Cloudflare Workers egress IPs (AS13335), while allowing subtitles and MovieLinkBD CDN (`fsl.movielink.tv`).
+ * Returning false here keeps MovieBox web-browser `proxyUrl` 100% playable (206 video/mp4) via Render passthrough,
+ * while Mobile Apps still stream `source.url` directly with 0 bytes on Render, and MovieLinkBD streams + Subtitles + API Cache
+ * all stay 100% offloaded on Cloudflare Worker!
+ */
+export function canCloudflareOffloadStreamUrl(targetUrl: string): boolean {
+  if (!isCloudflareEdgeEnabled()) return false;
+  try {
+    const host = new URL(targetUrl).hostname.toLowerCase();
+    if (host === 'hakunaymatata.com' || host.endsWith('.hakunaymatata.com')) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function inferDefaultStreamReferer(targetUrl: string): string {
   if (/workers\.dev|r2\.dev|fsldownload|movielinkbd|fsl\.movielink\.tv|movielink\.tv/i.test(targetUrl)) {
     return 'https://movielinkbd.at/';
@@ -52,6 +72,9 @@ export function buildCloudflareEdgeUrl(
   if (!/^https?:\/\//i.test(cleanTarget)) return null;
 
   const kind: 'stream' | 'sub' = opts.kind === 'sub' ? 'sub' : 'stream';
+  if (kind === 'stream' && !canCloudflareOffloadStreamUrl(cleanTarget)) {
+    return null;
+  }
   const ttlSec = Math.max(60, Math.min(24 * 3600, opts.ttlSec ?? 6 * 3600));
   const exp = Math.floor(Date.now() / 1000) + ttlSec;
   const u = Buffer.from(cleanTarget, 'utf8').toString('base64url');
