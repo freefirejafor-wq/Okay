@@ -120,7 +120,8 @@ export function renderAdminPortalHtml(): string {
       </div>
       <div style="margin-top:12px;">
         <button id="createKeyBtn">Generate API Key</button>
-        <button id="healthBtn" class="sec" style="margin-left:8px;">Check Upstream Mirrors</button>
+        <button id="healthBtn" class="sec" style="margin-left:8px;">Check Mirrors &amp; Bot</button>
+        <button id="syncTgBtn" class="sec" style="margin-left:8px;">Sync Telegram Bot</button>
       </div>
       <div id="newKeyBox" class="okbox hidden"></div>
       <div id="healthBox" class="okbox hidden"></div>
@@ -359,8 +360,16 @@ export function renderAdminPortalHtml(): string {
   $('healthBtn').addEventListener('click', async () => {
     const box = $('healthBox');
     box.classList.remove('hidden');
-    box.textContent = 'Checking MovieBox & MovieLinkBD live mirrors...';
+    box.textContent = 'Checking MovieBox, MovieLinkBD & Telegram Bot status...';
     const { data } = await api('/api/admin/health');
+    box.textContent = JSON.stringify(data, null, 2);
+  });
+
+  $('syncTgBtn').addEventListener('click', async () => {
+    const box = $('healthBox');
+    box.classList.remove('hidden');
+    box.textContent = 'Syncing Telegram Bot webhook...';
+    const { data } = await api('/api/admin/telegram/sync', { method: 'POST' });
     box.textContent = JSON.stringify(data, null, 2);
   });
 

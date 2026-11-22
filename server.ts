@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { spawn, type ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import express from 'express';
@@ -4413,27 +4414,35 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
 
-    const origin = String(req.headers.origin || '');
-    if (
-      origin &&
-      (origin.includes('playlive.zeroo.click') ||
-        origin.includes('zeroo.click') ||
-        origin.includes('chinepulse.71i.site') ||
-        origin.includes('71i.site') ||
-        origin.includes('localhost') ||
-        origin.includes('127.0.0.1') ||
-        origin.includes('.run.app'))
-    ) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-    }
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader(
-      'Access-Control-Allow-Headers',
-      'Content-Type, Range, X-CP-Ts, X-CP-Sig, X-CP-Client'
-    );
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
+    const isUnifiedV1Route = req.path === '/api/v1' || req.path.startsWith('/api/v1/');
+    const isAdminApiRoute = req.path.startsWith('/api/admin/');
+    const isTelegramRoute = req.path === '/api/telegram/webhook' || req.path.startsWith('/api/telegram/');
+    const isDedicatedAuthApi = isUnifiedV1Route || isAdminApiRoute || isTelegramRoute;
+
+    if (!isUnifiedV1Route) {
+      const origin = String(req.headers.origin || '');
+      if (
+        origin &&
+        (origin.includes('playlive.zeroo.click') ||
+          origin.includes('zeroo.click') ||
+          origin.includes('chinepulse.71i.site') ||
+          origin.includes('71i.site') ||
+          origin.includes('localhost') ||
+          origin.includes('127.0.0.1') ||
+          origin.includes('.run.app') ||
+          origin.includes('.onrender.com'))
+      ) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+      }
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Range, Authorization, X-CP-Ts, X-CP-Sig, X-CP-Client'
+      );
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
     }
 
     // 0a. Cloaked Image Proxy (/_s/i.jpg?k=...) — Hides pbcdnw.aoneroom.com & upstream image domains from Network Log!
@@ -4510,7 +4519,7 @@ async function startServer() {
       }
     }
 
-    if (req.path.startsWith('/api/')) {
+    if (req.path.startsWith('/api/') && !isDedicatedAuthApi) {
       const ua = String(req.headers['user-agent'] || '');
       const clientIp = String(
         req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'local'
@@ -5732,6 +5741,8 @@ async function startServer() {
   const apiKeyStore = new ZeroBloatApiKeyStore(__dirname);
   await apiKeyStore.init();
 
+  let telegramBotRef: ReturnType<typeof attachTelegramAdminBot> | null = null;
+
   const unifiedV1 = mountUnifiedApiV1AndAdmin(app, apiKeyStore, {
     getActiveMlbdOrigin: () => activeMovieLinkBdOrigin,
     discoverMlbdOrigin: (force = false) => discoverActiveMovieLinkBdOrigin(force),
@@ -5744,7 +5755,7 @@ async function startServer() {
           SERVER_NODES[1].origin = finalOrigin;
         }
         const parsed = parseMovieDetail(html, rawPath, finalOrigin || activeMovieLinkBdOrigin);
-        if (parsed) return ensureDetailDubsAndUploader(attachFastRelatedSeasons(parsed));
+        if (parsed) return parsed;
       } catch {
         if (titleHint) {
           const fallback = await fetchMovieLinkBdCatalog('/', 1, titleHint);
@@ -5770,9 +5781,14 @@ async function startServer() {
     resolveImdbId: (title, year, isSeries) => resolveImdbIdForTitle(title, year, isSeries),
     buildEmbedBackups: (imdbId, se, ep, title, lang) => buildEmbedBackupSources(imdbId, se, ep, title, lang),
     normalizeCards: (items) => normalizeMovieCardList(items),
+    getTelegramBotStatus: () => (telegramBotRef ? (telegramBotRef.getStatus() as unknown as Record<string, unknown>) : {}),
+    syncTelegramWebhook: () =>
+      telegramBotRef
+        ? telegramBotRef.syncWebhook()
+        : Promise.resolve({ ok: false, mode: 'disabled', detail: 'Telegram bot not initialized' }),
   });
 
-  attachTelegramAdminBot(app, apiKeyStore, {
+  telegramBotRef = attachTelegramAdminBot(app, apiKeyStore, {
     getLiveHealthSummary: unifiedV1.getLiveHealthSummary,
   });
 
@@ -6680,6 +6696,9 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`CinePulse HD Cinema Server running on http://0.0.0.0:${PORT}`);
+
+    // Start Telegram Admin Bot AFTER server is listening so webhook registration succeeds reliably on Render
+    telegramBotRef?.start();
 
     // Immediately warm MovieBox + MovieLinkBD discovery, Home shelves, and top categories in background!
     setTimeout(() => {

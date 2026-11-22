@@ -68,6 +68,8 @@ export interface UnifiedApiBridge {
   resolveImdbId: (title: string, year: string, isSeries: boolean) => Promise<string>;
   buildEmbedBackups: (imdbId: string, se: number, ep: number, title: string, lang: string) => StreamSource[];
   normalizeCards: (items: MovieCardItem[]) => MovieCardItem[];
+  getTelegramBotStatus?: () => Record<string, unknown>;
+  syncTelegramWebhook?: () => Promise<{ ok: boolean; mode: string; detail: string }>;
 }
 
 export function generateMovieBoxClientToken(clockOffsetSec = 0): string {
@@ -628,7 +630,20 @@ export function mountUnifiedApiV1AndAdmin(
       movieBoxApi: { ok: mbHome.ok, host: mbHome.host, status: mbHome.status },
       movieBoxSports: { ok: mbSports.ok, host: mbSports.host, status: mbSports.status },
       movieLinkBd: { ok: Boolean(mlbdOrigin), activeMirror: mlbdOrigin },
+      telegramBot: bridge.getTelegramBotStatus ? bridge.getTelegramBotStatus() : null,
       storage: keyStore.getStats(),
+    });
+  });
+
+  app.post('/api/admin/telegram/sync', requireAdminAuth, async (_req: Request, res: Response) => {
+    if (!bridge.syncTelegramWebhook) {
+      res.status(503).json({ ok: false, error: 'Telegram bot controller unavailable.' });
+      return;
+    }
+    const result = await bridge.syncTelegramWebhook();
+    res.json({
+      ...result,
+      status: bridge.getTelegramBotStatus ? bridge.getTelegramBotStatus() : null,
     });
   });
 

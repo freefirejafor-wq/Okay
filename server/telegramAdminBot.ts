@@ -16,36 +16,128 @@ export interface TelegramBotHooks {
   getLiveHealthSummary: () => Promise<string>;
 }
 
+export interface TelegramBotStatus {
+  configured: boolean;
+  mode: 'webhook' | 'polling' | 'disabled';
+  botUsername: string | null;
+  adminCount: number;
+  webhookUrl: string | null;
+  webhookSecretEnabled: boolean;
+  lastSyncOk: boolean;
+  lastSyncAt: number | null;
+  lastError: string | null;
+  updatesHandled: number;
+}
+
+export interface TelegramBotController {
+  start: () => void;
+  syncWebhook: () => Promise<{ ok: boolean; mode: string; detail: string }>;
+  getStatus: () => TelegramBotStatus;
+}
+
+function stripWrappingQuotes(raw: string): string {
+  return raw.trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
 export function attachTelegramAdminBot(
   app: Express,
   keyStore: ZeroBloatApiKeyStore,
   hooks: TelegramBotHooks
-) {
-  const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
-  const adminIds = new Set(
-    (process.env.TELEGRAM_ADMIN_IDS || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => /^\d+$/.test(s))
-  );
-  const webhookSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+): TelegramBotController {
+  const rawToken = stripWrappingQuotes(process.env.TELEGRAM_BOT_TOKEN || '');
+  // Guard against common copy-paste mistake like "bot123456:ABC..."
+  const token = rawToken.replace(/^bot(?=\d+:)/i, '');
+
+  const rawAdminEntries = stripWrappingQuotes(process.env.TELEGRAM_ADMIN_IDS || '')
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const invalidAdminEntries = rawAdminEntries.filter((s) => !/^\d+$/.test(s));
+  const adminIds = new Set(rawAdminEntries.filter((s) => /^\d+$/.test(s)));
+
+  if (invalidAdminEntries.length > 0) {
+    console.warn(
+      `[TelegramBot] Ignored non-numeric TELEGRAM_ADMIN_IDS entries (${invalidAdminEntries.length}). Use numeric Telegram user IDs (e.g. from @userinfobot), not @usernames.`
+    );
+  }
+
+  const rawWebhookSecret = stripWrappingQuotes(process.env.TELEGRAM_WEBHOOK_SECRET || '');
+  // Telegram setWebhook only accepts [A-Za-z0-9_-]{1,256} for secret_token
+  const effectiveWebhookSecret = rawWebhookSecret
+    ? /^[A-Za-z0-9_-]{1,256}$/.test(rawWebhookSecret)
+      ? rawWebhookSecret
+      : crypto.createHash('sha256').update(rawWebhookSecret).digest('base64url')
+    : '';
+
+  const externalUrl = stripWrappingQuotes(
+    process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || ''
+  ).replace(/\/+$/, '');
+
+  const status: TelegramBotStatus = {
+    configured: Boolean(token),
+    mode: !token ? 'disabled' : externalUrl.startsWith('https://') ? 'webhook' : 'polling',
+    botUsername: null,
+    adminCount: adminIds.size,
+    webhookUrl: token && externalUrl.startsWith('https://') ? `${externalUrl}/api/telegram/webhook` : null,
+    webhookSecretEnabled: Boolean(effectiveWebhookSecret),
+    lastSyncOk: false,
+    lastSyncAt: null,
+    lastError: null,
+    updatesHandled: 0,
+  };
+
+  let started = false;
+
+  async function callTelegramApi<T = unknown>(
+    method: string,
+    body?: Record<string, unknown>,
+    timeoutMs = 10_000
+  ): Promise<{ ok: boolean; status: number; result?: T; description?: string }> {
+    if (!token) {
+      return { ok: false, status: 0, description: 'TELEGRAM_BOT_TOKEN not configured' };
+    }
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+        method: body ? 'POST' : 'GET',
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        result?: T;
+        description?: string;
+      };
+      return {
+        ok: Boolean(res.ok && json.ok),
+        status: res.status,
+        result: json.result,
+        description: json.description || (res.ok ? undefined : `HTTP ${res.status}`),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        description: (err as Error)?.message || 'Network error',
+      };
+    }
+  }
 
   async function sendTelegramMessage(chatId: number, text: string): Promise<void> {
     if (!token) return;
-    try {
-      await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text,
-          parse_mode: 'HTML',
-          disable_web_page_preview: true,
-        }),
-        signal: AbortSignal.timeout(8000),
-      });
-    } catch (err) {
-      console.warn('Telegram sendMessage failed:', (err as Error)?.message);
+    const resp = await callTelegramApi(
+      'sendMessage',
+      {
+        chat_id: chatId,
+        text,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      },
+      8000
+    );
+    if (!resp.ok) {
+      console.warn(`[TelegramBot] sendMessage failed: ${resp.description || 'unknown error'}`);
     }
   }
 
@@ -62,8 +154,10 @@ export function attachTelegramAdminBot(
 
   async function handleUpdate(update: TelegramUpdate): Promise<void> {
     const msg = update?.message;
-    if (!msg || !msg.text || !msg.from) return;
+    if (!msg || typeof msg.text !== 'string' || !msg.from) return;
+    if (msg.text.length > 4096) return;
 
+    status.updatesHandled += 1;
     const fromId = String(msg.from.id);
     if (adminIds.size === 0 || !adminIds.has(fromId)) {
       await sendTelegramMessage(
@@ -120,7 +214,10 @@ export function attachTelegramAdminBot(
       if (lockRaw) {
         if (lockRaw.startsWith('pkg:')) {
           allowedPackages.push(lockRaw.slice(4));
-        } else if (/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){2,}$/i.test(lockRaw) && !/\.(com|net|org|io|app|xyz|co|in|bd|dev|pages\.dev|vercel\.app)$/i.test(lockRaw)) {
+        } else if (
+          /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){2,}$/i.test(lockRaw) &&
+          !/\.(com|net|org|io|app|xyz|co|in|bd|dev|pages\.dev|vercel\.app)$/i.test(lockRaw)
+        ) {
           allowedPackages.push(lockRaw);
         } else {
           allowedDomains.push(lockRaw);
@@ -134,7 +231,7 @@ export function attachTelegramAdminBot(
           allowedDomains,
           allowedPackages,
         });
-        const baseUrl = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || 'https://YOUR-API-DOMAIN').replace(/\/+$/, '');
+        const baseUrl = externalUrl || 'https://YOUR-API-DOMAIN';
         await sendTelegramMessage(
           msg.chat.id,
           [
@@ -248,64 +345,150 @@ export function attachTelegramAdminBot(
     }
   }
 
-  // Webhook endpoint (recommended for Cloud Run / Railway / Render / Cloudflare)
+  // Webhook endpoint (recommended for Render / Cloud Run / Railway / Cloudflare)
   app.post('/api/telegram/webhook', async (req: Request, res: Response) => {
     if (!token) {
       res.status(503).json({ ok: false, error: 'Telegram bot token not configured.' });
       return;
     }
-    if (webhookSecret) {
+    if (effectiveWebhookSecret) {
       const got = String(req.headers['x-telegram-bot-api-secret-token'] || '');
       const a = crypto.createHash('sha256').update(got).digest();
-      const b = crypto.createHash('sha256').update(webhookSecret).digest();
+      const b = crypto.createHash('sha256').update(effectiveWebhookSecret).digest();
       if (!crypto.timingSafeEqual(a, b)) {
         res.status(403).json({ ok: false, error: 'Invalid webhook secret.' });
         return;
       }
     }
     res.json({ ok: true });
-    void handleUpdate(req.body as TelegramUpdate).catch(() => {});
+    void handleUpdate(req.body as TelegramUpdate).catch((err) => {
+      console.warn('[TelegramBot] handleUpdate error:', (err as Error)?.message || err);
+    });
   });
 
-  // Optional Long Polling mode for VPS / always-on Node servers (when APP_URL webhook is not set)
-  const externalUrl = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
-  if (token && adminIds.size > 0) {
+  async function syncWebhook(): Promise<{ ok: boolean; mode: string; detail: string }> {
+    if (!token) {
+      status.lastSyncOk = false;
+      status.lastError = 'TELEGRAM_BOT_TOKEN is not set';
+      return { ok: false, mode: 'disabled', detail: status.lastError };
+    }
+
+    const me = await callTelegramApi<{ username?: string; first_name?: string }>('getMe', undefined, 8000);
+    if (!me.ok) {
+      status.lastSyncOk = false;
+      status.lastSyncAt = Date.now();
+      status.lastError = `getMe failed: ${me.description || 'invalid token'}`;
+      console.error(`[TelegramBot] ${status.lastError}`);
+      return { ok: false, mode: status.mode, detail: status.lastError };
+    }
+
+    status.botUsername = me.result?.username || me.result?.first_name || 'unknown';
+
     if (externalUrl.startsWith('https://')) {
       const webhookUrl = `${externalUrl}/api/telegram/webhook`;
-      void fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      status.mode = 'webhook';
+      status.webhookUrl = webhookUrl;
+
+      const setRes = await callTelegramApi(
+        'setWebhook',
+        {
           url: webhookUrl,
-          ...(webhookSecret ? { secret_token: webhookSecret } : {}),
-          drop_pending_updates: true,
-        }),
-        signal: AbortSignal.timeout(8000),
-      }).catch(() => {});
-    } else {
-      // Lightweight long polling loop for local/VPS without HTTPS webhook
-      let offset = 0;
-      const poll = async () => {
-        try {
-          const r = await fetch(
-            `https://api.telegram.org/bot${token}/getUpdates?timeout=25&offset=${offset}`,
-            { signal: AbortSignal.timeout(32_000) }
-          );
-          if (r.ok) {
-            const data = (await r.json()) as { ok?: boolean; result?: TelegramUpdate[] };
-            if (data.ok && Array.isArray(data.result)) {
-              for (const upd of data.result) {
+          ...(effectiveWebhookSecret ? { secret_token: effectiveWebhookSecret } : {}),
+          allowed_updates: ['message'],
+          // Keep pending updates so /start sent during Render cold start is NOT discarded!
+          drop_pending_updates: false,
+        },
+        10_000
+      );
+
+      status.lastSyncAt = Date.now();
+      if (setRes.ok) {
+        status.lastSyncOk = true;
+        status.lastError = null;
+        console.log(
+          `[TelegramBot] Ready as @${status.botUsername} in WEBHOOK mode -> ${webhookUrl} (admins: ${adminIds.size})`
+        );
+        return { ok: true, mode: 'webhook', detail: `Webhook active at ${webhookUrl}` };
+      }
+
+      status.lastSyncOk = false;
+      status.lastError = `setWebhook failed: ${setRes.description || 'unknown error'}`;
+      console.error(`[TelegramBot] ${status.lastError}`);
+      return { ok: false, mode: 'webhook', detail: status.lastError };
+    }
+
+    // No public HTTPS URL -> clear any previous webhook before starting long polling
+    status.mode = 'polling';
+    status.webhookUrl = null;
+    const delRes = await callTelegramApi('deleteWebhook', { drop_pending_updates: false }, 8000);
+    status.lastSyncAt = Date.now();
+    status.lastSyncOk = delRes.ok;
+    status.lastError = delRes.ok ? null : `deleteWebhook warning: ${delRes.description || 'error'}`;
+    console.log(
+      `[TelegramBot] Ready as @${status.botUsername} in LONG POLLING mode (admins: ${adminIds.size})`
+    );
+    return { ok: true, mode: 'polling', detail: 'Long polling active' };
+  }
+
+  function start(): void {
+    if (started) return;
+    started = true;
+
+    if (!token) {
+      console.log('[TelegramBot] Disabled (TELEGRAM_BOT_TOKEN not set).');
+      return;
+    }
+
+    if (adminIds.size === 0) {
+      console.warn(
+        '[TelegramBot] TELEGRAM_ADMIN_IDS is empty. Bot will start and reply with your numeric Telegram ID so you can add it.'
+      );
+    }
+
+    const bootstrap = async (attempt = 1): Promise<void> => {
+      const res = await syncWebhook();
+      if (!res.ok && attempt < 3) {
+        setTimeout(() => void bootstrap(attempt + 1), attempt * 6000).unref();
+        return;
+      }
+
+      if (res.mode === 'polling' && res.ok) {
+        let offset = 0;
+        const poll = async () => {
+          try {
+            const resp = await callTelegramApi<TelegramUpdate[]>(
+              `getUpdates?timeout=25&offset=${offset}`,
+              undefined,
+              32_000
+            );
+            if (resp.ok && Array.isArray(resp.result)) {
+              for (const upd of resp.result) {
                 offset = Math.max(offset, upd.update_id + 1);
                 await handleUpdate(upd);
               }
+            } else if (!resp.ok && resp.description) {
+              status.lastError = resp.description;
+              if (resp.status === 409) {
+                await callTelegramApi('deleteWebhook', { drop_pending_updates: false }, 8000);
+              }
             }
+          } catch {
+            // retry smoothly
           }
-        } catch {
-          // retry smoothly
-        }
-        setTimeout(() => void poll(), 1500).unref();
-      };
-      setTimeout(() => void poll(), 3000).unref();
-    }
+          setTimeout(() => void poll(), 1500).unref();
+        };
+        setTimeout(() => void poll(), 1000).unref();
+      }
+    };
+
+    // Run shortly after HTTP server starts listening so Render health & port binding are ready
+    setTimeout(() => void bootstrap(1), 1500).unref();
   }
+
+  return {
+    start,
+    syncWebhook,
+    getStatus: () => ({ ...status }),
+  };
 }
+
