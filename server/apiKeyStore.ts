@@ -3,10 +3,16 @@ import fs from 'fs';
 import path from 'path';
 
 export type SubscriptionPlan =
+  | 'trial1h'
+  | 'trial6h'
+  | 'trial12h'
+  | 'trial24h'
   | 'trial3d'
   | 'trial7d'
+  | '15d'
   | '1m'
   | '2m'
+  | '3m'
   | '6m'
   | '1y'
   | 'lifetime';
@@ -14,19 +20,29 @@ export type SubscriptionPlan =
 export interface PlanDefinition {
   id: SubscriptionPlan;
   label: string;
-  durationDays: number | null; // null = lifetime
+  durationMs: number | null; // null = lifetime
+  durationDays: number | null; // fractional for hourly trials, null = lifetime
   defaultDailyLimit: number;
   defaultMinuteLimit: number;
 }
 
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
 export const SUBSCRIPTION_PLANS: Record<SubscriptionPlan, PlanDefinition> = {
-  trial3d: { id: 'trial3d', label: '3-Day Trial', durationDays: 3, defaultDailyLimit: 500, defaultMinuteLimit: 30 },
-  trial7d: { id: 'trial7d', label: '7-Day Trial', durationDays: 7, defaultDailyLimit: 1000, defaultMinuteLimit: 40 },
-  '1m': { id: '1m', label: '1 Month', durationDays: 30, defaultDailyLimit: 15000, defaultMinuteLimit: 90 },
-  '2m': { id: '2m', label: '2 Months', durationDays: 60, defaultDailyLimit: 25000, defaultMinuteLimit: 120 },
-  '6m': { id: '6m', label: '6 Months', durationDays: 180, defaultDailyLimit: 50000, defaultMinuteLimit: 180 },
-  '1y': { id: '1y', label: '1 Year', durationDays: 365, defaultDailyLimit: 100000, defaultMinuteLimit: 240 },
-  lifetime: { id: 'lifetime', label: 'Lifetime', durationDays: null, defaultDailyLimit: 250000, defaultMinuteLimit: 300 },
+  trial1h: { id: 'trial1h', label: '1-Hour Trial', durationMs: 1 * HOUR_MS, durationDays: 1 / 24, defaultDailyLimit: 100, defaultMinuteLimit: 20 },
+  trial6h: { id: 'trial6h', label: '6-Hour Trial', durationMs: 6 * HOUR_MS, durationDays: 6 / 24, defaultDailyLimit: 200, defaultMinuteLimit: 25 },
+  trial12h: { id: 'trial12h', label: '12-Hour Trial', durationMs: 12 * HOUR_MS, durationDays: 12 / 24, defaultDailyLimit: 300, defaultMinuteLimit: 25 },
+  trial24h: { id: 'trial24h', label: '24-Hour Trial', durationMs: 24 * HOUR_MS, durationDays: 1, defaultDailyLimit: 400, defaultMinuteLimit: 30 },
+  trial3d: { id: 'trial3d', label: '3-Day Trial', durationMs: 3 * DAY_MS, durationDays: 3, defaultDailyLimit: 500, defaultMinuteLimit: 30 },
+  trial7d: { id: 'trial7d', label: '7-Day Trial', durationMs: 7 * DAY_MS, durationDays: 7, defaultDailyLimit: 1000, defaultMinuteLimit: 40 },
+  '15d': { id: '15d', label: '15 Days', durationMs: 15 * DAY_MS, durationDays: 15, defaultDailyLimit: 7500, defaultMinuteLimit: 60 },
+  '1m': { id: '1m', label: '1 Month', durationMs: 30 * DAY_MS, durationDays: 30, defaultDailyLimit: 15000, defaultMinuteLimit: 90 },
+  '2m': { id: '2m', label: '2 Months', durationMs: 60 * DAY_MS, durationDays: 60, defaultDailyLimit: 25000, defaultMinuteLimit: 120 },
+  '3m': { id: '3m', label: '3 Months', durationMs: 90 * DAY_MS, durationDays: 90, defaultDailyLimit: 35000, defaultMinuteLimit: 150 },
+  '6m': { id: '6m', label: '6 Months', durationMs: 180 * DAY_MS, durationDays: 180, defaultDailyLimit: 50000, defaultMinuteLimit: 180 },
+  '1y': { id: '1y', label: '1 Year', durationMs: 365 * DAY_MS, durationDays: 365, defaultDailyLimit: 100000, defaultMinuteLimit: 240 },
+  lifetime: { id: 'lifetime', label: 'Lifetime', durationMs: null, durationDays: null, defaultDailyLimit: 250000, defaultMinuteLimit: 300 },
 };
 
 export interface ApiKeyRecord {
@@ -294,16 +310,36 @@ export class ZeroBloatApiKeyStore {
   normalizePlan(raw: string): SubscriptionPlan | null {
     const low = (raw || '').trim().toLowerCase();
     const map: Record<string, SubscriptionPlan> = {
-      trial: 'trial3d',
+      '1h': 'trial1h',
+      '1hr': 'trial1h',
+      '1hour': 'trial1h',
+      trial1h: 'trial1h',
+      demo: 'trial1h',
+      '6h': 'trial6h',
+      '6hr': 'trial6h',
+      trial6h: 'trial6h',
+      '12h': 'trial12h',
+      '12hr': 'trial12h',
+      trial12h: 'trial12h',
+      '24h': 'trial24h',
+      '24hr': 'trial24h',
+      '1d': 'trial24h',
+      trial24h: 'trial24h',
+      trial1d: 'trial24h',
+      trial: 'trial24h',
       trial3d: 'trial3d',
       '3d': 'trial3d',
       trial7d: 'trial7d',
       '7d': 'trial7d',
+      '15d': '15d',
+      '2w': '15d',
       '1m': '1m',
       '30d': '1m',
       month: '1m',
       '2m': '2m',
       '60d': '2m',
+      '3m': '3m',
+      '90d': '3m',
       '6m': '6m',
       '180d': '6m',
       '1y': '1y',
@@ -331,7 +367,7 @@ export class ZeroBloatApiKeyStore {
     const secretHex = crypto.randomBytes(20).toString('hex');
     const rawKey = `cp_live_${secretHex}`;
     const now = Date.now();
-    const expiresAt = planDef.durationDays ? now + planDef.durationDays * 86_400_000 : null;
+    const expiresAt = planDef.durationMs ? now + planDef.durationMs : null;
     const id = crypto.randomBytes(6).toString('hex');
 
     const record: ApiKeyRecord = {
@@ -385,7 +421,7 @@ export class ZeroBloatApiKeyStore {
     const baseTime = rec.expiresAt && rec.expiresAt > Date.now() ? rec.expiresAt : Date.now();
     rec.plan = plan;
     rec.status = 'active';
-    rec.expiresAt = planDef.durationDays ? baseTime + planDef.durationDays * 86_400_000 : null;
+    rec.expiresAt = planDef.durationMs ? baseTime + planDef.durationMs : null;
     rec.dailyLimit = Math.max(rec.dailyLimit, planDef.defaultDailyLimit);
     rec.minuteLimit = Math.max(rec.minuteLimit, planDef.defaultMinuteLimit);
     await this.persistNow();
@@ -412,6 +448,55 @@ export class ZeroBloatApiKeyStore {
     this.hashIndex.set(rec.keyHash, rec.id);
     await this.persistNow();
     return { rawKey, record: rec };
+  }
+
+  async updateKeyQuota(
+    identifier: string,
+    dailyLimit: number,
+    minuteLimit?: number
+  ): Promise<ApiKeyRecord | null> {
+    const rec = this.findByIdOrPrefix(identifier);
+    if (!rec) return null;
+    rec.dailyLimit = Math.max(50, Math.min(1_000_000, Math.round(dailyLimit)));
+    if (typeof minuteLimit === 'number' && Number.isFinite(minuteLimit)) {
+      rec.minuteLimit = Math.max(5, Math.min(2000, Math.round(minuteLimit)));
+    }
+    await this.persistNow();
+    return rec;
+  }
+
+  resetDailyQuota(identifier: string): ApiKeyRecord | null {
+    const rec = this.findByIdOrPrefix(identifier);
+    if (!rec) return null;
+    this.dailyBuckets.delete(rec.id);
+    this.minuteBuckets.delete(rec.id);
+    return rec;
+  }
+
+  async purgeExpiredKeys(): Promise<number> {
+    const now = Date.now();
+    let removed = 0;
+    for (const [id, rec] of this.keys.entries()) {
+      if (rec.expiresAt !== null && rec.expiresAt <= now) {
+        this.keys.delete(id);
+        this.hashIndex.delete(rec.keyHash);
+        this.dailyBuckets.delete(id);
+        this.minuteBuckets.delete(id);
+        removed += 1;
+      }
+    }
+    if (removed > 0) {
+      await this.persistNow();
+    }
+    return removed;
+  }
+
+  listExpiringSoon(withinHours = 24): Array<Omit<ApiKeyRecord, 'keyHash'> & { todayHits: number; isExpired: boolean }> {
+    const now = Date.now();
+    const horizon = now + Math.max(1, withinHours) * HOUR_MS;
+    return this.listKeys()
+      .filter((k) => k.status === 'active' && k.expiresAt !== null && k.expiresAt > now && k.expiresAt <= horizon)
+      .sort((a, b) => (a.expiresAt || 0) - (b.expiresAt || 0));
   }
 
   isValidKeyQuick(rawKey: string, originOrRefererHost: string, appPackage: string): boolean {

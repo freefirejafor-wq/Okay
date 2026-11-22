@@ -100,14 +100,24 @@ export function renderAdminPortalHtml(): string {
         <div>
           <label>Subscription Plan</label>
           <select id="kPlan">
+            <option value="trial1h">1-Hour Demo (100/day)</option>
+            <option value="trial6h">6-Hour Trial (200/day)</option>
+            <option value="trial12h">12-Hour Trial (300/day)</option>
+            <option value="trial24h">24-Hour Trial (400/day)</option>
             <option value="trial3d">3-Day Trial (500/day)</option>
             <option value="trial7d">7-Day Trial (1,000/day)</option>
+            <option value="15d">15 Days (7,500/day)</option>
             <option value="1m" selected>1 Month (15,000/day)</option>
             <option value="2m">2 Months (25,000/day)</option>
+            <option value="3m">3 Months (35,000/day)</option>
             <option value="6m">6 Months (50,000/day)</option>
             <option value="1y">1 Year (100,000/day)</option>
             <option value="lifetime">Lifetime (250,000/day)</option>
           </select>
+        </div>
+        <div>
+          <label>Custom Daily Quota (optional)</label>
+          <input id="kDailyLimit" type="number" min="50" placeholder="Blank = Plan Default" />
         </div>
         <div>
           <label>Website Domain Lock (optional)</label>
@@ -118,10 +128,13 @@ export function renderAdminPortalHtml(): string {
           <input id="kPackages" placeholder="com.client.app (blank = any)" />
         </div>
       </div>
-      <div style="margin-top:12px;">
+      <div style="margin-top:12px; display:flex; flex-wrap:wrap; gap:8px;">
         <button id="createKeyBtn">Generate API Key</button>
-        <button id="healthBtn" class="sec" style="margin-left:8px;">Check Mirrors &amp; Bot</button>
-        <button id="syncTgBtn" class="sec" style="margin-left:8px;">Sync Telegram Bot</button>
+        <button id="quick1hBtn" class="sec">Instant 1h Demo</button>
+        <button id="quick24hBtn" class="sec">Instant 24h Trial</button>
+        <button id="cleanExpBtn" class="danger">Clean Expired Keys</button>
+        <button id="healthBtn" class="sec">Check Mirrors &amp; Bot</button>
+        <button id="syncTgBtn" class="sec">Sync Telegram Bot</button>
       </div>
       <div id="newKeyBox" class="okbox hidden"></div>
       <div id="healthBox" class="okbox hidden"></div>
@@ -164,30 +177,32 @@ export function renderAdminPortalHtml(): string {
       'Header:        x-api-key: ' + k + '\\n' +
       'Or Query:      ?apiKey=' + k + '  (or ?api_key=' + k + ')\\n' +
       'Browser Test:  ' + origin + '/api/v1/home?source=all&apiKey=' + k + '\\n\\n' +
-      '=== ALL 23 LIVE ENDPOINTS (MovieBox + MovieLinkBD) ===\\n' +
-      '1.  GET ' + origin + '/api/v1/home?source=all\\n' +
-      '2.  GET ' + origin + '/api/v1/catalog?category=/&page=1&source=all\\n' +
-      '3.  GET ' + origin + '/api/v1/search?q=Inception&page=1&source=all\\n' +
-      '4.  GET ' + origin + '/api/v1/suggest?q=aven&source=all\\n' +
-      '5.  GET ' + origin + '/api/v1/updates-24h?source=all\\n' +
-      '6.  GET ' + origin + '/api/v1/details?title=Squid+Game  (or ?id={id}&slug={slug} / ?path=/movie/...)\\n' +
-      '7.  GET ' + origin + '/api/v1/stream?title=Squid+Game&se=1&ep=1  (or ?subjectId={id}&detailPath={slug})\\n' +
-      '8.  GET ' + origin + '/api/v1/captions?subjectId={id}&streamId={streamId}\\n' +
-      '9.  GET ' + origin + '/api/v1/related?subjectId={id}&page=1\\n' +
-      '10. GET ' + origin + '/api/v1/comments?subjectId={id}&page=0\\n' +
-      '11. GET ' + origin + '/api/v1/staff?staffId={id}&page=1\\n' +
-      '12. GET ' + origin + '/api/v1/trending?page=1&perPage=28\\n' +
-      '13. GET ' + origin + '/api/v1/ranking?id=872031290915189720&page=1\\n' +
-      '14. GET ' + origin + '/api/v1/hot-search\\n' +
-      '15. GET ' + origin + '/api/v1/filter?channelId=1&genre=Action&year=2025&page=1\\n' +
-      '16. GET ' + origin + '/api/v1/filter-options\\n' +
-      '17. GET ' + origin + '/api/v1/platform?platform=Netflix&page=1\\n' +
-      '18. GET ' + origin + '/api/v1/upcoming?page=1\\n' +
-      '19. GET ' + origin + '/api/v1/sports/matches\\n' +
-      '20. GET ' + origin + '/api/v1/sports/leagues\\n' +
-      '21. GET ' + origin + '/api/v1/bottom-tabs\\n' +
-      '22. GET ' + origin + '/api/v1/app-info\\n' +
-      '23. GET ' + origin + '/api/v1/status\\n\\n' +
+      '=== ALL 25 LIVE ENDPOINTS (MovieBox + MovieLinkBD) ===\\n' +
+      '1.  GET ' + origin + '/api/v1/home?source=all&lang=en\\n' +
+      '2.  GET ' + origin + '/api/v1/reels?type=all&page=1&perPage=20\\n' +
+      '3.  GET ' + origin + '/api/v1/categories\\n' +
+      '4.  GET ' + origin + '/api/v1/catalog?category=/ott/chorki&page=1&source=all\\n' +
+      '5.  GET ' + origin + '/api/v1/search?q=Inception&page=1&source=all\\n' +
+      '6.  GET ' + origin + '/api/v1/suggest?q=aven&source=all\\n' +
+      '7.  GET ' + origin + '/api/v1/updates-24h?source=all\\n' +
+      '8.  GET ' + origin + '/api/v1/details?title=Squid+Game  (or ?id={id}&slug={slug} / ?path=/movie/...)\\n' +
+      '9.  GET ' + origin + '/api/v1/stream?title=Squid+Game&se=1&ep=1  (or ?subjectId={id}&detailPath={slug})\\n' +
+      '10. GET ' + origin + '/api/v1/captions?subjectId={id}&streamId={streamId}\\n' +
+      '11. GET ' + origin + '/api/v1/related?subjectId={id}&page=1\\n' +
+      '12. GET ' + origin + '/api/v1/comments?subjectId={id}&page=0\\n' +
+      '13. GET ' + origin + '/api/v1/staff?staffId={id}&page=1\\n' +
+      '14. GET ' + origin + '/api/v1/trending?page=1&perPage=28\\n' +
+      '15. GET ' + origin + '/api/v1/ranking?list=top&source=all&page=1\\n' +
+      '16. GET ' + origin + '/api/v1/hot-search\\n' +
+      '17. GET ' + origin + '/api/v1/filter?source=all&cat=movies&genre=action&year=2025&page=1\\n' +
+      '18. GET ' + origin + '/api/v1/filter-options\\n' +
+      '19. GET ' + origin + '/api/v1/platform?platform=chorki&source=all&page=1\\n' +
+      '20. GET ' + origin + '/api/v1/upcoming?page=1\\n' +
+      '21. GET ' + origin + '/api/v1/sports/matches\\n' +
+      '22. GET ' + origin + '/api/v1/sports/leagues\\n' +
+      '23. GET ' + origin + '/api/v1/bottom-tabs\\n' +
+      '24. GET ' + origin + '/api/v1/app-info\\n' +
+      '25. GET ' + origin + '/api/v1/status\\n\\n' +
       '=== 1) WEBSITE (JavaScript fetch) ===\\n' +
       'const home = await fetch("' + origin + '/api/v1/home?source=all", {\\n' +
       '  headers: { "x-api-key": "' + k + '" }\\n' +
@@ -295,7 +310,17 @@ export function renderAdminPortalHtml(): string {
       const meta = document.createElement('div');
       meta.style.fontSize = '12px';
       meta.style.color = 'var(--muted)';
-      const expText = k.expiresAt ? new Date(k.expiresAt).toISOString().slice(0, 10) : 'Lifetime';
+      const expText = !k.expiresAt
+        ? 'Lifetime'
+        : (() => {
+            const diffMs = k.expiresAt - Date.now();
+            if (diffMs <= 0) return 'EXPIRED';
+            const mins = Math.ceil(diffMs / 60000);
+            if (mins < 60) return mins + 'm left';
+            const hrs = Math.floor(mins / 60);
+            if (hrs < 48) return hrs + 'h ' + (mins % 60) + 'm left';
+            return new Date(k.expiresAt).toISOString().slice(0, 10) + ' (' + Math.ceil(diffMs / 86400000) + 'd left)';
+          })();
       const locks = []
         .concat((k.allowedDomains || []).map((d) => 'Web:' + d))
         .concat((k.allowedPackages || []).map((p) => 'APK:' + p))
@@ -311,6 +336,14 @@ export function renderAdminPortalHtml(): string {
 
       const actions = document.createElement('div');
       actions.className = 'row';
+
+      const resetBtn = document.createElement('button');
+      resetBtn.className = 'sec';
+      resetBtn.textContent = 'Reset Quota';
+      resetBtn.onclick = async () => {
+        await api('/api/admin/keys/' + encodeURIComponent(k.id) + '/reset-quota', { method: 'POST' });
+        loadKeys();
+      };
 
       const renewBtn = document.createElement('button');
       renewBtn.className = 'sec';
@@ -342,6 +375,7 @@ export function renderAdminPortalHtml(): string {
         loadKeys();
       };
 
+      actions.appendChild(resetBtn);
       actions.appendChild(renewBtn);
       actions.appendChild(toggleBtn);
       actions.appendChild(delBtn);
@@ -350,14 +384,16 @@ export function renderAdminPortalHtml(): string {
     }
   }
 
-  $('createKeyBtn').addEventListener('click', async () => {
+  async function issueKey(planOverride, labelOverride) {
+    const dailyVal = parseInt($('kDailyLimit').value || '', 10);
     const { data } = await api('/api/admin/keys', {
       method: 'POST',
       body: JSON.stringify({
-        label: $('kLabel').value || 'Client Key',
-        plan: $('kPlan').value,
+        label: labelOverride || $('kLabel').value || 'Client Key',
+        plan: planOverride || $('kPlan').value,
         allowedDomains: $('kDomains').value,
         allowedPackages: $('kPackages').value,
+        ...(Number.isFinite(dailyVal) && dailyVal >= 50 ? { dailyLimit: dailyVal } : {}),
       }),
     });
     const box = $('newKeyBox');
@@ -369,13 +405,27 @@ export function renderAdminPortalHtml(): string {
     }
     const line1 = document.createElement('div');
     line1.style.fontWeight = '700';
-    line1.textContent = 'Key created (copy now — raw secret is only shown once):';
+    line1.textContent = 'Key created (' + (data.record && data.record.plan ? data.record.plan.toUpperCase() : '') + ') — copy now (shown once):';
     const pre = document.createElement('pre');
     pre.textContent = data.apiKey;
     box.appendChild(line1);
     box.appendChild(pre);
     renderSnippets(data.apiKey);
     $('kLabel').value = '';
+    $('kDailyLimit').value = '';
+    await loadKeys();
+  }
+
+  $('createKeyBtn').addEventListener('click', () => issueKey());
+  $('quick1hBtn').addEventListener('click', () => issueKey('trial1h', $('kLabel').value || 'Demo-1H'));
+  $('quick24hBtn').addEventListener('click', () => issueKey('trial24h', $('kLabel').value || 'Trial-24H'));
+  $('cleanExpBtn').addEventListener('click', async () => {
+    const { data } = await api('/api/admin/keys/purge-expired', { method: 'POST' });
+    const box = $('healthBox');
+    box.classList.remove('hidden');
+    box.textContent = data.ok
+      ? 'Cleaned ' + String(data.removed || 0) + ' expired trial key(s).'
+      : 'Cleanup failed: ' + (data.error || 'error');
     await loadKeys();
   });
 

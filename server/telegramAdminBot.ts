@@ -277,15 +277,30 @@ export function attachTelegramAdminBot(
 
   function formatExpiry(exp: number | null): string {
     if (exp === null) return 'Lifetime';
-    const diffDays = Math.ceil((exp - Date.now()) / 86_400_000);
-    const dateStr = new Date(exp).toISOString().slice(0, 10);
-    return diffDays > 0 ? `${dateStr} (${diffDays}d left)` : `${dateStr} (EXPIRED)`;
+    const diffMs = exp - Date.now();
+    const dateStr = new Date(exp).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+    if (diffMs <= 0) return `${dateStr} (EXPIRED)`;
+    const totalMins = Math.ceil(diffMs / 60_000);
+    if (totalMins < 60) return `${dateStr} (${totalMins}m left)`;
+    const totalHours = Math.floor(totalMins / 60);
+    const remMins = totalMins % 60;
+    if (totalHours < 48) {
+      return `${dateStr} (${totalHours}h${remMins > 0 ? ` ${remMins}m` : ''} left)`;
+    }
+    const diffDays = Math.ceil(diffMs / 86_400_000);
+    return `${new Date(exp).toISOString().slice(0, 10)} (${diffDays}d left)`;
   }
 
   function formatShortExpiry(exp: number | null): string {
     if (exp === null) return 'Life';
-    const diffDays = Math.ceil((exp - Date.now()) / 86_400_000);
-    return diffDays > 0 ? `${diffDays}d` : 'EXP';
+    const diffMs = exp - Date.now();
+    if (diffMs <= 0) return 'EXP';
+    const totalMins = Math.ceil(diffMs / 60_000);
+    if (totalMins < 60) return `${totalMins}m`;
+    const totalHours = Math.ceil(diffMs / 3_600_000);
+    if (totalHours < 48) return `${totalHours}h`;
+    const diffDays = Math.ceil(diffMs / 86_400_000);
+    return `${diffDays}d`;
   }
 
   function parseOptionalLock(lockRaw: string): {
@@ -332,9 +347,21 @@ export function attachTelegramAdminBot(
     const rows: InlineButton[][] = [
       [
         {
-          text: '➕ Create New API Key',
-          callback_data: 'menu:newkey',
+          text: '⚡ Instant 1h Demo',
+          callback_data: 'nk:instant:trial1h',
           style: 'success',
+        },
+        {
+          text: '⏱️ Instant 24h Trial',
+          callback_data: 'nk:instant:trial24h',
+          style: 'success',
+        },
+      ],
+      [
+        {
+          text: '➕ Create Custom Key (All Plans)',
+          callback_data: 'menu:newkey',
+          style: 'primary',
         },
       ],
       [
@@ -346,6 +373,18 @@ export function attachTelegramAdminBot(
         {
           text: '⛔ Ban / Delete Key',
           callback_data: 'menu:manage:0',
+          style: 'danger',
+        },
+      ],
+      [
+        {
+          text: '⏳ Expiring Soon (24h)',
+          callback_data: 'menu:expiring',
+          style: 'primary',
+        },
+        {
+          text: '🧹 Clean Expired',
+          callback_data: 'menu:cleanexpired',
           style: 'danger',
         },
       ],
@@ -626,12 +665,24 @@ export function attachTelegramAdminBot(
     const markup: InlineKeyboardMarkup = {
       inline_keyboard: [
         [
+          { text: '⚡ 1-Hour Demo (100/d)', callback_data: 'nk:plan:trial1h', style: 'primary' },
+          { text: '⏱️ 6-Hour Trial (200/d)', callback_data: 'nk:plan:trial6h', style: 'primary' },
+        ],
+        [
+          { text: '⏱️ 12-Hour Trial (300/d)', callback_data: 'nk:plan:trial12h', style: 'primary' },
+          { text: '🟢 24-Hour Trial (400/d)', callback_data: 'nk:plan:trial24h', style: 'success' },
+        ],
+        [
           { text: '🟢 3-Day Trial (500/d)', callback_data: 'nk:plan:trial3d', style: 'success' },
           { text: '🟢 7-Day Trial (1K/d)', callback_data: 'nk:plan:trial7d', style: 'success' },
         ],
         [
+          { text: '🟢 15 Days (7.5K/d)', callback_data: 'nk:plan:15d', style: 'success' },
           { text: '🟢 1 Month (15K/d)', callback_data: 'nk:plan:1m', style: 'success' },
+        ],
+        [
           { text: '🟢 2 Months (25K/d)', callback_data: 'nk:plan:2m', style: 'success' },
+          { text: '🟢 3 Months (35K/d)', callback_data: 'nk:plan:3m', style: 'success' },
         ],
         [
           { text: '🟢 6 Months (50K/d)', callback_data: 'nk:plan:6m', style: 'success' },
@@ -906,6 +957,18 @@ export function attachTelegramAdminBot(
       ],
       [
         {
+          text: '♻️ Reset Today Quota',
+          callback_data: `key:resetquota:${rec.id}`,
+          style: 'primary',
+        },
+        {
+          text: '📈 Boost Quota (2x)',
+          callback_data: `key:boostquota:${rec.id}`,
+          style: 'success',
+        },
+      ],
+      [
+        {
           text: '🗑️ Delete Permanently',
           callback_data: `key:delask:${rec.id}`,
           style: 'danger',
@@ -920,6 +983,48 @@ export function attachTelegramAdminBot(
     return { found: true, text, markup: { inline_keyboard: rows } };
   }
 
+  function buildExpiringSoonView(): { text: string; markup: InlineKeyboardMarkup } {
+    const soon = keyStore.listExpiringSoon(24);
+    if (soon.length === 0) {
+      return {
+        text: [
+          '⏳ <b>Expiring Within 24 Hours (0)</b>',
+          '━━━━━━━━━━━━━━━━━━━━━━',
+          'আগামী ২৪ ঘণ্টার মধ্যে কোনো Active Key এক্সপায়ার হচ্ছে না ✅',
+        ].join('\n'),
+        markup: {
+          inline_keyboard: [
+            [{ text: '🧹 Clean Expired Keys', callback_data: 'menu:cleanexpired', style: 'danger' }],
+            [{ text: '🏠 Main Menu', callback_data: 'menu:home', style: 'success' }],
+          ],
+        },
+      };
+    }
+
+    const lines = soon.slice(0, 15).map(
+      (k) => `⏳ <b>${escapeHtml(k.label)}</b> · ${SUBSCRIPTION_PLANS[k.plan]?.label || k.plan} · <b>${formatShortExpiry(k.expiresAt)} left</b>`
+    );
+    const rows: InlineButton[][] = soon.slice(0, 6).map((k) => [
+      {
+        text: `🔄 Renew ${k.label.slice(0, 16)} (${formatShortExpiry(k.expiresAt)})`,
+        callback_data: `key:renewmenu:${k.id}`,
+        style: 'success',
+      },
+    ]);
+    rows.push([{ text: '🏠 Main Menu', callback_data: 'menu:home', style: 'danger' }]);
+
+    return {
+      text: [
+        `⏳ <b>Expiring Within 24 Hours (${soon.length})</b>`,
+        '━━━━━━━━━━━━━━━━━━━━━━',
+        ...lines,
+        '',
+        '👇 <i>রিনিউ করতে নিচের বাটনে ট্যাপ করুন:</i>',
+      ].join('\n'),
+      markup: { inline_keyboard: rows },
+    };
+  }
+
   function buildRenewPickerView(keyId: string): { text: string; markup: InlineKeyboardMarkup } {
     const rec = keyStore.findByIdOrPrefix(keyId);
     const label = rec ? escapeHtml(rec.label) : keyId;
@@ -932,19 +1037,24 @@ export function attachTelegramAdminBot(
     const markup: InlineKeyboardMarkup = {
       inline_keyboard: [
         [
+          { text: '⚡ +1h Demo', callback_data: `key:renew:${keyId}:trial1h`, style: 'primary' },
+          { text: '⏱️ +24h Trial', callback_data: `key:renew:${keyId}:trial24h`, style: 'success' },
+        ],
+        [
           { text: '🟢 +3d Trial', callback_data: `key:renew:${keyId}:trial3d`, style: 'success' },
           { text: '🟢 +7d Trial', callback_data: `key:renew:${keyId}:trial7d`, style: 'success' },
         ],
         [
+          { text: '🟢 +15 Days', callback_data: `key:renew:${keyId}:15d`, style: 'success' },
           { text: '🟢 +1 Month', callback_data: `key:renew:${keyId}:1m`, style: 'success' },
-          { text: '🟢 +2 Months', callback_data: `key:renew:${keyId}:2m`, style: 'success' },
         ],
         [
+          { text: '🟢 +3 Months', callback_data: `key:renew:${keyId}:3m`, style: 'success' },
           { text: '🟢 +6 Months', callback_data: `key:renew:${keyId}:6m`, style: 'success' },
-          { text: '🟢 +1 Year', callback_data: `key:renew:${keyId}:1y`, style: 'success' },
         ],
         [
-          { text: '👑 Upgrade to Lifetime', callback_data: `key:renew:${keyId}:lifetime`, style: 'primary' },
+          { text: '🟢 +1 Year', callback_data: `key:renew:${keyId}:1y`, style: 'success' },
+          { text: '👑 Lifetime', callback_data: `key:renew:${keyId}:lifetime`, style: 'primary' },
         ],
         [
           { text: '❌ Cancel', callback_data: `key:view:${keyId}`, style: 'danger' },
@@ -1015,10 +1125,15 @@ export function attachTelegramAdminBot(
       '📖 <b>Quick Slash Commands</b>',
       '━━━━━━━━━━━━━━━━━━━━━━',
       '• <code>/start</code> — Open Button Control Panel',
+      '• <code>/trial1h [Name]</code> — Instant 1-Hour Demo Key',
+      '• <code>/trial24h [Name]</code> — Instant 24-Hour Trial Key',
       '• <code>/endpoints</code> — All 25 API Endpoints + Code',
       '• <code>/newkey Name 1m [domain_or_pkg]</code>',
-      '  Plans: <code>trial3d</code> <code>trial7d</code> <code>1m</code> <code>2m</code> <code>6m</code> <code>1y</code> <code>lifetime</code>',
+      '  Plans: <code>1h</code> <code>6h</code> <code>12h</code> <code>24h</code> <code>3d</code> <code>7d</code> <code>15d</code> <code>1m</code> <code>2m</code> <code>3m</code> <code>6m</code> <code>1y</code> <code>lifetime</code>',
       '• <code>/renew &lt;id&gt; &lt;plan&gt;</code> — Extend plan',
+      '• <code>/quota &lt;id&gt; &lt;dailyLimit&gt; [minLimit]</code> — Custom quota',
+      '• <code>/expiring</code> — Keys expiring in 24h',
+      '• <code>/cleanexpired</code> — Remove all expired trial keys',
       '• <code>/ban &lt;id&gt;</code> / <code>/unban &lt;id&gt;</code> — Pause / Activate',
       '• <code>/delkey &lt;id&gt;</code> — Delete key',
       '• <code>/keys</code> · <code>/stats</code> · <code>/health</code>',
@@ -1154,6 +1269,27 @@ export function attachTelegramAdminBot(
         ],
       };
       await editTelegramMessage(chatId, messageId, summary, markup);
+      return;
+    }
+
+    if (data === 'menu:expiring') {
+      pendingWizards.delete(fromId);
+      await answerCallback(cq.id);
+      const v = buildExpiringSoonView();
+      await editTelegramMessage(chatId, messageId, v.text, v.markup);
+      return;
+    }
+
+    if (data === 'menu:cleanexpired') {
+      pendingWizards.delete(fromId);
+      const removed = await keyStore.purgeExpiredKeys();
+      await answerCallback(
+        cq.id,
+        removed > 0 ? `🧹 Removed ${removed} expired key(s)` : '✅ No expired keys to clean',
+        true
+      );
+      const v = buildMainMenuView();
+      await editTelegramMessage(chatId, messageId, v.text, v.markup);
       return;
     }
 
@@ -1349,6 +1485,31 @@ export function attachTelegramAdminBot(
       return;
     }
 
+    if (data.startsWith('key:resetquota:')) {
+      const keyId = data.slice('key:resetquota:'.length);
+      const rec = keyStore.resetDailyQuota(keyId);
+      await answerCallback(cq.id, rec ? '♻️ Today Quota Reset to 0!' : '❌ Key not found');
+      const v = buildKeyDetailView(keyId);
+      await editTelegramMessage(chatId, messageId, v.text, v.markup);
+      return;
+    }
+
+    if (data.startsWith('key:boostquota:')) {
+      const keyId = data.slice('key:boostquota:'.length);
+      const existing = keyStore.findByIdOrPrefix(keyId);
+      if (!existing) {
+        await answerCallback(cq.id, '❌ Key not found', true);
+        return;
+      }
+      const nextDaily = Math.min(1_000_000, existing.dailyLimit * 2);
+      const nextMin = Math.min(2000, Math.round(existing.minuteLimit * 1.5));
+      await keyStore.updateKeyQuota(existing.id, nextDaily, nextMin);
+      await answerCallback(cq.id, `📈 Boosted to ${nextDaily.toLocaleString()}/day!`);
+      const v = buildKeyDetailView(existing.id);
+      await editTelegramMessage(chatId, messageId, v.text, v.markup);
+      return;
+    }
+
     if (data.startsWith('key:delask:')) {
       const keyId = data.slice('key:delask:'.length);
       await answerCallback(cq.id);
@@ -1444,6 +1605,63 @@ export function attachTelegramAdminBot(
       pendingWizards.delete(fromId);
       const v = buildEndpointsCategoryView('core');
       await sendTelegramMessage(msg.chat.id, v.text, v.markup);
+      return;
+    }
+
+    if (cmd === '/trial1h' || cmd === '/trial24h' || cmd === '/1h' || cmd === '/24h') {
+      pendingWizards.delete(fromId);
+      const plan: SubscriptionPlan = cmd === '/trial1h' || cmd === '/1h' ? 'trial1h' : 'trial24h';
+      const label =
+        args[0] ||
+        `${plan === 'trial1h' ? 'Demo1H' : 'Trial24H'}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      const lockRaw = args[1] || '';
+      const { allowedDomains, allowedPackages } = parseOptionalLock(lockRaw);
+      try {
+        const { rawKey, record } = await keyStore.createKey({ label, plan, allowedDomains, allowedPackages });
+        const v = buildCreatedKeyView(rawKey, record);
+        await sendTelegramMessage(msg.chat.id, v.text, v.markup);
+      } catch (err) {
+        await sendTelegramMessage(msg.chat.id, `❌ Failed: ${escapeHtml((err as Error)?.message || 'error')}`);
+      }
+      return;
+    }
+
+    if (cmd === '/expiring') {
+      pendingWizards.delete(fromId);
+      const v = buildExpiringSoonView();
+      await sendTelegramMessage(msg.chat.id, v.text, v.markup);
+      return;
+    }
+
+    if (cmd === '/cleanexpired') {
+      pendingWizards.delete(fromId);
+      const removed = await keyStore.purgeExpiredKeys();
+      await sendTelegramMessage(
+        msg.chat.id,
+        removed > 0
+          ? `🧹 <b>${removed}টি Expired Key</b> ডিলিট করা হয়েছে।`
+          : '✅ কোনো Expired Key নেই।',
+        buildMainMenuView().markup
+      );
+      return;
+    }
+
+    if (cmd === '/quota') {
+      pendingWizards.delete(fromId);
+      const targetId = args[0] || '';
+      const dailyNum = parseInt(args[1] || '', 10);
+      const minNum = args[2] ? parseInt(args[2], 10) : undefined;
+      if (!targetId || !Number.isFinite(dailyNum) || dailyNum < 50) {
+        await sendTelegramMessage(msg.chat.id, 'Usage: <code>/quota &lt;key_id&gt; &lt;dailyLimit&gt; [minuteLimit]</code>');
+        return;
+      }
+      const updated = await keyStore.updateKeyQuota(targetId, dailyNum, minNum);
+      if (!updated) {
+        await sendTelegramMessage(msg.chat.id, '❌ Key not found.');
+        return;
+      }
+      const v = buildKeyDetailView(updated.id);
+      await sendTelegramMessage(msg.chat.id, `📈 Quota Updated!\n\n${v.text}`, v.markup);
       return;
     }
 
@@ -1634,9 +1852,13 @@ export function attachTelegramAdminBot(
       {
         commands: [
           { command: 'start', description: '🎬 Open Button Control Panel' },
+          { command: 'trial1h', description: '⚡ Instant 1-Hour Demo Key' },
+          { command: 'trial24h', description: '⏱️ Instant 24-Hour Trial Key' },
           { command: 'endpoints', description: '📡 All 25 API Endpoints & Docs' },
-          { command: 'newkey', description: '➕ Create New API Key' },
+          { command: 'newkey', description: '➕ Create Custom API Key' },
           { command: 'keys', description: '🔑 Manage All API Keys' },
+          { command: 'expiring', description: '⏳ Keys Expiring in 24h' },
+          { command: 'cleanexpired', description: '🧹 Clean Expired Trial Keys' },
           { command: 'stats', description: '📊 Server & Quota Stats' },
           { command: 'health', description: '🩺 Live Upstream Health' },
           { command: 'help', description: '📖 All Commands' },

@@ -746,7 +746,10 @@ export function mountUnifiedApiV1AndAdmin(
     };
     const plan = keyStore.normalizePlan(body.plan || '1m');
     if (!plan) {
-      res.status(400).json({ ok: false, error: 'Invalid plan. Use trial3d, trial7d, 1m, 2m, 6m, 1y, or lifetime.' });
+      res.status(400).json({
+        ok: false,
+        error: 'Invalid plan. Use 1h, 6h, 12h, 24h, 3d, 7d, 15d, 1m, 2m, 3m, 6m, 1y, or lifetime.',
+      });
       return;
     }
     const parseList = (v?: string[] | string): string[] =>
@@ -773,6 +776,41 @@ export function mountUnifiedApiV1AndAdmin(
     } catch (err) {
       res.status(400).json({ ok: false, error: (err as Error)?.message || 'Could not create API key.' });
     }
+  });
+
+  app.get('/api/admin/keys/expiring', requireAdminAuth, (req: Request, res: Response) => {
+    const hours = Math.max(1, Math.min(168, parseInt(String(req.query.hours || '24'), 10) || 24));
+    res.json({ ok: true, hours, keys: keyStore.listExpiringSoon(hours) });
+  });
+
+  app.post('/api/admin/keys/purge-expired', requireAdminAuth, async (_req: Request, res: Response) => {
+    const removed = await keyStore.purgeExpiredKeys();
+    res.json({ ok: true, removed, stats: keyStore.getStats() });
+  });
+
+  app.post('/api/admin/keys/:id/reset-quota', requireAdminAuth, (req: Request, res: Response) => {
+    const rec = keyStore.resetDailyQuota(req.params.id);
+    if (!rec) {
+      res.status(404).json({ ok: false, error: 'Key not found.' });
+      return;
+    }
+    res.json({ ok: true, record: { ...rec, keyHash: undefined } });
+  });
+
+  app.post('/api/admin/keys/:id/quota', requireAdminAuth, async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { dailyLimit?: number; minuteLimit?: number };
+    const daily = Number(body.dailyLimit);
+    if (!Number.isFinite(daily) || daily < 50) {
+      res.status(400).json({ ok: false, error: 'dailyLimit must be a number >= 50.' });
+      return;
+    }
+    const min = body.minuteLimit !== undefined ? Number(body.minuteLimit) : undefined;
+    const updated = await keyStore.updateKeyQuota(req.params.id, daily, min);
+    if (!updated) {
+      res.status(404).json({ ok: false, error: 'Key not found.' });
+      return;
+    }
+    res.json({ ok: true, record: { ...updated, keyHash: undefined } });
   });
 
   app.post('/api/admin/keys/:id/renew', requireAdminAuth, async (req: Request, res: Response) => {
@@ -912,10 +950,12 @@ export function mountUnifiedApiV1AndAdmin(
         ? {
             label: rec.label,
             plan: rec.plan,
+            planLabel: SUBSCRIPTION_PLANS[rec.plan]?.label || rec.plan,
             expiresAt: rec.expiresAt ? new Date(rec.expiresAt).toISOString() : 'lifetime',
+            expiresInSeconds: rec.expiresAt ? Math.max(0, Math.floor((rec.expiresAt - Date.now()) / 1000)) : null,
             dailyLimit: rec.dailyLimit,
           }
-        : { label: 'Internal Client', plan: 'internal', expiresAt: 'lifetime' },
+        : { label: 'Internal Client', plan: 'internal', planLabel: 'Internal', expiresAt: 'lifetime', expiresInSeconds: null },
       endpoints: [
         'GET /api/v1/home?source=all|moviebox|movielinkbd&lang=en (Exact MovieBox Slideshow + Shelves + Separate MovieLinkBD Hubs)',
         'GET /api/v1/categories (Complete Directory of ALL MovieBox Channels + 17 MovieLinkBD OTTs, 14 Collections, 26 Languages, 23 Genres, 18+, WWE)',
