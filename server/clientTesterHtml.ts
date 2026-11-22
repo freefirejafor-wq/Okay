@@ -102,7 +102,7 @@ export function renderClientTesterHtml(): string {
       <div class="logo">CP</div>
       <div>
         <h1>CinePulse Unified API — Live Client Tester</h1>
-        <div class="sub">MovieBox + MovieLinkBD Dual-Source API · 23 Endpoints · Website &amp; Android APK Ready</div>
+        <div class="sub">MovieBox + MovieLinkBD Dual-Source API · 24 Endpoints · Website &amp; Android APK Ready</div>
       </div>
     </div>
     <span class="badge blue" id="originBadge"></span>
@@ -124,7 +124,7 @@ export function renderClientTesterHtml(): string {
   <!-- 2. Parameters & Quick Endpoint Actions -->
   <div class="card">
     <div class="card-title">
-      <span>2. Live Endpoint Explorer (23 Endpoints)</span>
+      <span>2. Live Endpoint Explorer (24 Endpoints)</span>
       <span class="sub">Click any button to fetch live JSON immediately</span>
     </div>
     <div class="grid" style="margin-bottom: 12px;">
@@ -134,6 +134,19 @@ export function renderClientTesterHtml(): string {
           <option value="all" selected>All (MovieBox + MovieLinkBD)</option>
           <option value="moviebox">MovieBox Only</option>
           <option value="movielinkbd">MovieLinkBD Only</option>
+        </select>
+      </div>
+      <div>
+        <label for="langSelect">Language (?lang=)</label>
+        <select id="langSelect">
+          <option value="en" selected>English (en)</option>
+          <option value="hi">Hindi (hi)</option>
+          <option value="bn">Bangla (bn)</option>
+          <option value="ar">Arabic (ar)</option>
+          <option value="fr">French (fr)</option>
+          <option value="id">Indonesian (id)</option>
+          <option value="ur">Urdu (ur)</option>
+          <option value="fil">Filipino (fil)</option>
         </select>
       </div>
       <div>
@@ -149,39 +162,47 @@ export function renderClientTesterHtml(): string {
         <input id="episodeInput" type="number" min="0" value="1" />
       </div>
       <div>
-        <label for="endpointSelect">All 23 Endpoints</label>
+        <label for="endpointSelect">All 24 Endpoints</label>
         <select id="endpointSelect">
-          <option value="/api/v1/home?source={source}">1. Home (Both Sites)</option>
-          <option value="/api/v1/catalog?category=/&page=1&source={source}">2. Catalog List</option>
-          <option value="/api/v1/search?q={q}&page=1&source={source}">3. Dual-Site Search</option>
-          <option value="/api/v1/suggest?q={q}&source={source}">4. Live Suggest</option>
-          <option value="/api/v1/updates-24h?source={source}">5. Last 24h Uploads</option>
-          <option value="/api/v1/details?title={q}">6. Details by Title</option>
-          <option value="/api/v1/stream?title={q}&se={se}&ep={ep}">7. Direct Stream by Title</option>
-          <option value="/api/v1/trending?page=1&perPage=20">8. Trending Now</option>
-          <option value="/api/v1/ranking?id=872031290915189720&page=1">9. Top Rankings</option>
-          <option value="/api/v1/hot-search">10. Hot Search Keywords</option>
-          <option value="/api/v1/filter?channelId=1&genre=Action&year=2025&page=1">11. Advanced Filter</option>
-          <option value="/api/v1/filter-options">12. Filter Options</option>
-          <option value="/api/v1/platform?platform=Netflix&page=1">13. Platform Hub (Netflix)</option>
-          <option value="/api/v1/upcoming?page=1">14. Upcoming / Coming Soon</option>
-          <option value="/api/v1/sports/matches">15. Live Sports Matches</option>
-          <option value="/api/v1/sports/leagues">16. Sports Leagues</option>
-          <option value="/api/v1/bottom-tabs">17. Bottom Tabs</option>
-          <option value="/api/v1/app-info">18. App Info</option>
-          <option value="/api/v1/status">19. Key Status &amp; Docs</option>
+          <option value="/api/v1/home?source={source}&lang={lang}">1. Home (Both Sites)</option>
+          <option value="/api/v1/categories">2. Categories, 17 OTTs &amp; Collections</option>
+          <option value="/api/v1/catalog?category=/&page=1&source={source}">3. Catalog List</option>
+          <option value="/api/v1/catalog?category=/ott/chorki&page=1&source=movielinkbd">3b. OTT: Chorki (MovieLinkBD)</option>
+          <option value="/api/v1/catalog?category=/adult18plus&page=1&source=movielinkbd">3c. 18+ Adult (MovieLinkBD)</option>
+          <option value="/api/v1/catalog?category=/collection/mcu-marvel-cinematic-universe&source=movielinkbd">3d. Collection: Marvel MCU</option>
+          <option value="/api/v1/catalog?category=/web/midnight&page=1&source=moviebox">3e. Midnight / Short Drama</option>
+          <option value="/api/v1/search?q={q}&page=1&source={source}&lang={lang}">4. Dual-Site Search</option>
+          <option value="/api/v1/suggest?q={q}&source={source}&lang={lang}">5. Live Suggest</option>
+          <option value="/api/v1/updates-24h?source={source}">6. Last 24h Uploads</option>
+          <option value="/api/v1/details?title={q}">7. Details by Title</option>
+          <option value="/api/v1/stream?title={q}&se={se}&ep={ep}">8. Direct Stream by Title</option>
+          <option value="/api/v1/trending?page=1&perPage=20&lang={lang}">9. Trending Now</option>
+          <option value="/api/v1/ranking?list=top&source={source}&page=1&lang={lang}">10. Top Rankings (Both Sites)</option>
+          <option value="/api/v1/hot-search?lang={lang}">11. Hot Search Keywords</option>
+          <option value="/api/v1/filter?source={source}&channelId=1&cat=movies&genre=action&year=2025&page=1&lang={lang}">12. Dual-Site Filter</option>
+          <option value="/api/v1/filter-options?lang={lang}">13. Filter Options (Both Sites)</option>
+          <option value="/api/v1/platform?platform=chorki&source=all&page=1">14. OTT Platform Hub (Chorki/Netflix)</option>
+          <option value="/api/v1/upcoming?page=1&lang={lang}">15. Upcoming / Coming Soon</option>
+          <option value="/api/v1/sports/matches">16. Live Sports Matches</option>
+          <option value="/api/v1/sports/leagues">17. Sports Leagues</option>
+          <option value="/api/v1/bottom-tabs">18. Bottom Tabs</option>
+          <option value="/api/v1/app-info">19. App Info</option>
+          <option value="/api/v1/status">20. Key Status &amp; Docs</option>
         </select>
       </div>
     </div>
 
     <div class="btn-row" style="margin-bottom: 12px;">
-      <button data-ep="/api/v1/home?source={source}">Home (2 Sites)</button>
-      <button data-ep="/api/v1/search?q={q}&page=1&source={source}">Search</button>
+      <button data-ep="/api/v1/home?source={source}&lang={lang}">Home (2 Sites)</button>
+      <button data-ep="/api/v1/categories" class="sec">All Categories &amp; OTTs</button>
+      <button data-ep="/api/v1/search?q={q}&page=1&source={source}&lang={lang}">Search</button>
       <button data-ep="/api/v1/details?title={q}" class="blue">Details (by Title)</button>
       <button data-ep="/api/v1/stream?title={q}&se={se}&ep={ep}" class="blue">Stream (by Title)</button>
-      <button data-ep="/api/v1/updates-24h?source={source}" class="sec">24h Uploads</button>
-      <button data-ep="/api/v1/catalog?category=/language/bangla&page=1&source={source}" class="sec">Bangla Catalog</button>
-      <button data-ep="/api/v1/trending?page=1&perPage=20" class="sec">Trending</button>
+      <button data-ep="/api/v1/platform?platform=chorki&source=movielinkbd" class="sec">Chorki OTT</button>
+      <button data-ep="/api/v1/catalog?category=/adult18plus&page=1&source=movielinkbd" class="sec">18+ Adult</button>
+      <button data-ep="/api/v1/catalog?category=/language/bangla-dubbed&page=1&source={source}" class="sec">Bangla Dubbed</button>
+      <button data-ep="/api/v1/catalog?category=/web/midnight&page=1&source=moviebox" class="sec">Midnight Drama</button>
+      <button data-ep="/api/v1/filter?source=movielinkbd&cat=movies&genre=action&lang=bangla" class="sec">MLBD Filter</button>
       <button data-ep="/api/v1/sports/matches" class="sec">Live Sports</button>
       <button id="runSelectedBtn" class="sec">Run Selected</button>
     </div>
@@ -238,11 +259,13 @@ export function renderClientTesterHtml(): string {
 
   function buildPath(template) {
     const src = encodeURIComponent($('sourceSelect').value || 'all');
+    const lang = encodeURIComponent($('langSelect').value || 'en');
     const q = encodeURIComponent(($('queryInput').value || 'Squid Game').trim());
     const se = encodeURIComponent($('seasonInput').value || '0');
     const ep = encodeURIComponent($('episodeInput').value || '0');
     return template
       .replace(/\\{source\\}/g, src)
+      .replace(/\\{lang\\}/g, lang)
       .replace(/\\{q\\}/g, q)
       .replace(/\\{se\\}/g, se)
       .replace(/\\{ep\\}/g, ep);

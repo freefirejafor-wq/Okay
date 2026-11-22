@@ -1071,6 +1071,13 @@ function extractBaseSeriesTitle(rawTitle: string): string {
     .trim();
 }
 
+function sanitizeMlbdSlugSegment(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_+.-]/g, '')
+    .slice(0, 80);
+}
+
 function mapCategoryToMovieLinkBdPath(rawPath: string, page = 1, search = ''): string {
   if (search) {
     return page > 1
@@ -1078,7 +1085,8 @@ function mapCategoryToMovieLinkBdPath(rawPath: string, page = 1, search = ''): s
       : `/search?q=${encodeURIComponent(search)}`;
   }
 
-  const p = (rawPath || '/').toLowerCase().replace(/\/page\/\d+\/?$/, '').replace(/\/+$/, '') || '/';
+  const trimmed = (rawPath || '/').trim().replace(/\/page\/\d+\/?$/i, '').replace(/\/+$/, '') || '/';
+  const p = trimmed.toLowerCase();
   let mlPath = '/';
 
   if (
@@ -1086,36 +1094,80 @@ function mapCategoryToMovieLinkBdPath(rawPath: string, page = 1, search = ''): s
     p === '/home' ||
     p === '/hot-dhamaka' ||
     p === '/new-uploads' ||
-    p === '/new-releases' ||
-    p === '/mostwatch/7d'
+    p === '/new-releases'
   ) {
     mlPath = '/';
-  } else if (p === '/adult18plus' || p.includes('18plus')) {
-    mlPath = '/category/18plus';
-  } else if (p.includes('bangla-dubbed') || p.includes('bangladubbed')) {
-    mlPath = '/search?q=Bangla+Dubbed';
-  } else if (p.includes('bangla') || p.includes('bengali') || p.includes('kolkata')) {
-    mlPath = '/search?q=Bangla';
-  } else if (p.includes('hindi-dubbed') || p.includes('hindidubbed') || p.includes('dual-audio')) {
-    mlPath = '/search?q=Hindi+Dubbed';
-  } else if (p.includes('bollywood') || p.includes('hindi')) {
-    mlPath = '/search?q=Hindi';
-  } else if (p.includes('south') || p.includes('tamil') || p.includes('telugu') || p.includes('malayalam')) {
-    mlPath = '/search?q=South';
-  } else if (p.includes('hollywood') || p.includes('english')) {
-    mlPath = '/search?q=English';
-  } else if (p.includes('anime')) {
+  } else if (p === '/mostwatch/7d' || p === '/mostwatch' || p === '/trending') {
+    mlPath = '/mostwatch/7d';
+  } else if (p === '/adult18plus' || p === '/category/18plus' || p === '/18plus' || p.includes('adult18')) {
+    mlPath = '/adult18plus';
+  } else if (p === '/bollywood') {
+    mlPath = '/bollywood';
+  } else if (p === '/southindian' || p === '/south-indian' || p === '/south') {
+    mlPath = '/southIndian';
+  } else if (p === '/ongoing') {
+    mlPath = '/ongoing';
+  } else if (p === '/anime') {
     mlPath = '/anime';
+  } else if (p === '/drama' || p === '/k-drama' || p === '/kdrama') {
+    mlPath = '/drama';
+  } else if (p === '/type/movies' || p === '/movies' || p === '/movie' || p === '/web/movie') {
+    mlPath = '/type/movies';
+  } else if (p === '/type/series' || p === '/series' || p === '/tv-series' || p === '/web/tv-series') {
+    mlPath = '/type/series';
+  } else if (p === '/wwe' || p === '/category/wwe') {
+    mlPath = '/category/wwe';
+  } else if (p.startsWith('/ott/')) {
+    const slug = sanitizeMlbdSlugSegment(p.slice('/ott/'.length).split('/')[0]);
+    mlPath = slug ? `/ott/${slug}` : '/ott';
+  } else if (p === '/ott') {
+    mlPath = '/ott';
+  } else if (p.startsWith('/collection/')) {
+    const slug = sanitizeMlbdSlugSegment(p.slice('/collection/'.length).split('/')[0]);
+    mlPath = slug ? `/collection/${slug}` : '/collections';
+  } else if (p === '/collections') {
+    mlPath = '/collections';
+  } else if (p.startsWith('/language/')) {
+    const slug = sanitizeMlbdSlugSegment(p.slice('/language/'.length).split('/')[0]);
+    mlPath = slug ? `/language/${slug}` : '/';
+  } else if (p.startsWith('/genre/')) {
+    const slug = sanitizeMlbdSlugSegment(p.slice('/genre/'.length).split('/')[0]);
+    mlPath = slug ? `/genre/${slug}` : '/';
+  } else if (p.startsWith('/category/')) {
+    const slug = sanitizeMlbdSlugSegment(p.slice('/category/'.length).split('/')[0]);
+    mlPath = slug ? `/category/${slug}` : '/';
+  } else if (p.includes('bangla-dubbed') || p.includes('bangladubbed')) {
+    mlPath = '/language/bangla-dubbed';
+  } else if (p.includes('bangla') || p.includes('bengali') || p.includes('kolkata')) {
+    mlPath = '/language/bangla';
+  } else if (p.includes('hindi-dubbed') || p.includes('hindidubbed')) {
+    mlPath = '/language/hindi-dubbed';
+  } else if (p.includes('dual-audio') || p.includes('dualaudio')) {
+    mlPath = '/language/dual-audio';
+  } else if (p.includes('hindi')) {
+    mlPath = '/language/hindi';
+  } else if (p.includes('tamil')) {
+    mlPath = '/language/tamil';
+  } else if (p.includes('telugu')) {
+    mlPath = '/language/telugu';
+  } else if (p.includes('malayalam')) {
+    mlPath = '/language/malayalam';
+  } else if (p.includes('kannada')) {
+    mlPath = '/language/kannada';
+  } else if (p.includes('hollywood') || p.includes('english')) {
+    mlPath = '/language/english';
+  } else if (p.includes('korean')) {
+    mlPath = '/language/korean';
+  } else if (p.includes('japanese')) {
+    mlPath = '/language/japanese';
+  } else if (p.includes('chinese')) {
+    mlPath = '/language/chinese';
+  } else if (p.includes('indonesian')) {
+    mlPath = '/language/indonesian';
+  } else if (p.includes('turkish')) {
+    mlPath = '/language/turkish';
   } else if (p.includes('animation') || p.includes('family')) {
     mlPath = '/genre/animation';
-  } else if (p.includes('drama') || p.includes('korean') || p.includes('k-drama') || p.includes('chinese')) {
-    mlPath = '/drama';
-  } else if (p.includes('series') || p.includes('ongoing') || p.includes('tv')) {
-    mlPath = '/series';
-  } else if (p.includes('movies') || p === '/movies') {
-    mlPath = '/movie';
-  } else if (p.startsWith('/genre/')) {
-    mlPath = p;
   } else {
     const slug = p.split('/').filter(Boolean).pop() || '';
     return slug ? `/search?q=${encodeURIComponent(slug.replace(/-/g, ' '))}` : '/';
@@ -1147,6 +1199,50 @@ async function fetchMovieLinkBdCatalog(
     void discoverActiveMovieLinkBdOrigin(true);
   }
   return { items: [], maxPage: 1 };
+}
+
+async function fetchMovieLinkBdFilter(params: {
+  cats?: string[];
+  genres?: string[];
+  langs?: string[];
+  years?: string[];
+  page?: number;
+}): Promise<{ items: MovieCardItem[]; maxPage: number; appliedPath: string }> {
+  const qs = new URLSearchParams();
+  const cleanTokens = (arr?: string[]) =>
+    (arr || [])
+      .map((v) => String(v || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
+      .filter(Boolean)
+      .slice(0, 6);
+
+  for (const c of cleanTokens(params.cats)) qs.append('cat[]', c);
+  for (const g of cleanTokens(params.genres)) {
+    const mappedGenre = g === 'sci-fi' ? 'scifi' : g === 'sports' ? 'sport' : g === 'biographical' ? 'biography' : g === 'historical' ? 'history' : g;
+    qs.append('genre[]', mappedGenre);
+  }
+  for (const l of cleanTokens(params.langs)) {
+    const mappedLang = l === 'hindi-dubbed' || l === 'hindidubbed' ? 'hindidub' : l === 'dual-audio' ? 'dual' : l;
+    qs.append('lang[]', mappedLang);
+  }
+  for (const y of cleanTokens(params.years)) {
+    if (/^(19|20)\d{2}$/.test(y)) qs.append('yr[]', y);
+  }
+  const page = Math.max(1, params.page || 1);
+  if (page > 1) qs.set('page', String(page));
+
+  const appliedPath = qs.toString() ? `/filter?${qs.toString()}` : '/filter';
+  try {
+    const { html, finalOrigin } = await fetchFromMirrors(appliedPath, 'node-mlbd');
+    if (finalOrigin && finalOrigin.includes('movielinkbd.at')) {
+      activeMovieLinkBdOrigin = finalOrigin;
+      SERVER_NODES[1].origin = finalOrigin;
+    }
+    const parsed = parseMovieCards(html);
+    return { items: parsed.items, maxPage: parsed.maxPage || 1, appliedPath };
+  } catch {
+    void discoverActiveMovieLinkBdOrigin(true);
+    return { items: [], maxPage: 1, appliedPath };
+  }
 }
 
 function mergeCatalogItems(
@@ -1897,12 +1993,18 @@ function mapCategoryToMovieBoxFilter(rawPath: string, page = 1): Record<string, 
   if (p === '/' || p === '/hot-dhamaka' || p === '/mostwatch/7d') {
     payload.channelId = 1;
     payload.sort = 'Hottest';
-  } else if (p === '/type/movies' || p === '/movies') {
+  } else if (p === '/type/movies' || p === '/movies' || p === '/web/movie') {
     payload.channelId = 1;
     payload.sort = 'Latest';
-  } else if (p === '/type/series' || p === '/ongoing') {
+  } else if (p === '/type/series' || p === '/ongoing' || p === '/web/tv-series') {
     payload.channelId = 2;
     payload.sort = p === '/ongoing' ? 'Latest' : 'Hottest';
+  } else if (p === '/web/midnight' || p === '/midnight' || p === '/short-tv' || p === '/category/short-tv') {
+    payload.channelId = 7; // Dedicated Midnight / ShortTV vertical drama channel in MovieBox
+    payload.sort = 'Hottest';
+  } else if (p === '/web/animated-series' || p === '/animated-series') {
+    payload.channelId = 1006; // Dedicated Animated Series / Animation channel in MovieBox
+    payload.sort = 'Hottest';
   } else if (p === '/new-uploads' || p === '/new-releases' || p === '/upcoming') {
     payload.channelId = 1;
     payload.sort = 'Latest';
@@ -1925,9 +2027,6 @@ function mapCategoryToMovieBoxFilter(rawPath: string, page = 1): Record<string, 
   } else if (p === '/category/indian-cinema') {
     payload.channelId = 1;
     payload.country = 'India';
-    payload.sort = 'Hottest';
-  } else if (p === '/category/short-tv') {
-    payload.channelId = 7; // Dedicated ShortTV channel in MovieBox
     payload.sort = 'Hottest';
   } else if (p === '/category/western-tv') {
     payload.channelId = 2;
@@ -4561,8 +4660,9 @@ async function startServer() {
         }
       }
 
-      // 1. Block automated CLI scrapers & bots across all internal /api/* routes (exempt licensed APK/ExoPlayer stream clients)
+      // 1. Block automated CLI scrapers & bots across internal /api/* routes (exempt /api/health and licensed stream clients)
       if (
+        req.path !== '/api/health' &&
         !isLicensedStreamClient &&
         /\b(curl|wget|python|requests|urllib|httpx|aiohttp|scrapy|postman|insomnia|libwww|go-http-client|java\/|okhttp|apache-httpclient|headlesschrome|phantomjs)\b/i.test(
           ua
@@ -5778,6 +5878,7 @@ async function startServer() {
     getActiveMlbdOrigin: () => activeMovieLinkBdOrigin,
     discoverMlbdOrigin: (force = false) => discoverActiveMovieLinkBdOrigin(force),
     fetchMlbdCatalog: (category, page, search) => fetchMovieLinkBdCatalog(category, page, search),
+    fetchMlbdFilter: (params) => fetchMovieLinkBdFilter(params),
     fetchMlbdDetail: async (rawPath, titleHint) => {
       try {
         const { html, finalOrigin } = await fetchFromMirrors(rawPath, 'node-mlbd');
@@ -6661,7 +6762,13 @@ async function startServer() {
     }
   });
 
-  app.get('/api/health', (_req, res) => {
+  app.head(['/api/health', '/ping'], (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).end();
+  });
+
+  app.get(['/api/health', '/ping'], (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({
       ok: true,
       service: 'CinePulse HD',

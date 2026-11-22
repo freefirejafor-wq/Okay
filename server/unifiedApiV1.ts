@@ -8,9 +8,93 @@ import type { MovieCardItem, MovieDetailData, StreamSource, DirectDownloadButton
 export const MB_PRIMARY_API = 'https://h5-api.aoneroom.com';
 export const MB_LATEST_WEB = 'https://moviebox01.com';
 export const MB_CLASSIC_WEB = 'https://movie-box.co';
+export const MB_THEMOVIEBOX_WEB = 'https://themoviebox.xyz';
 export const MB_SPORTS_API = 'https://h5-sport-api.aoneroom.com';
 
-const MB_API_HOSTS = [MB_PRIMARY_API, MB_LATEST_WEB, MB_CLASSIC_WEB];
+const MB_API_HOSTS = [MB_PRIMARY_API, MB_LATEST_WEB, MB_CLASSIC_WEB, MB_THEMOVIEBOX_WEB];
+
+const ALLOWED_MB_LANGS = new Set([
+  'en', 'hi', 'ar', 'fr', 'id', 'ur', 'fil', 'bn', 'es', 'pt', 'ru', 'tr', 'vi', 'th', 'zh',
+]);
+
+function resolveRequestLang(req: Request): string {
+  const raw = String(req.query.lang || req.headers['x-request-lang'] || 'en').trim().toLowerCase();
+  return ALLOWED_MB_LANGS.has(raw) ? raw : 'en';
+}
+
+const MLBD_OTT_PLATFORMS = [
+  { slug: 'chorki', name: 'Chorki', path: '/ott/chorki' },
+  { slug: 'hoichoi', name: 'Hoichoi', path: '/ott/hoichoi' },
+  { slug: 'bongo', name: 'Bongo', path: '/ott/bongo' },
+  { slug: 'deepto', name: 'DeeptoPlay', path: '/ott/deepto' },
+  { slug: 'iscreen', name: 'iScreen', path: '/ott/iscreen' },
+  { slug: 'netflix', name: 'Netflix', path: '/ott/netflix' },
+  { slug: 'prime', name: 'Prime Video', path: '/ott/prime' },
+  { slug: 'jiohotstar', name: 'JioHotstar', path: '/ott/jiohotstar' },
+  { slug: 'zee5', name: 'ZEE5', path: '/ott/zee5' },
+  { slug: 'sonyliv', name: 'SonyLIV', path: '/ott/sonyliv' },
+  { slug: 'mxplayer', name: 'MX Player', path: '/ott/mxplayer' },
+  { slug: 'crunchyroll', name: 'Crunchyroll', path: '/ott/crunchyroll' },
+  { slug: 'disney', name: 'Disney+', path: '/ott/disney' },
+  { slug: 'hbomax', name: 'HBO Max', path: '/ott/hbomax' },
+  { slug: 'hulu', name: 'Hulu', path: '/ott/hulu' },
+  { slug: 'paramount', name: 'Paramount+', path: '/ott/paramount' },
+  { slug: 'viki', name: 'Rakuten Viki', path: '/ott/viki' },
+];
+
+const MLBD_COLLECTIONS = [
+  { slug: 'bangla-web-series', name: 'Bangla Web Series', path: '/collection/bangla-web-series' },
+  { slug: 'best-bangla-dubbed-movies', name: 'Best Bangla Dubbed Movies', path: '/collection/best-bangla-dubbed-movies' },
+  { slug: 'best-of-2025', name: 'Best of 2025', path: '/collection/best-of-2025' },
+  { slug: 'mcu-marvel-cinematic-universe', name: 'MCU (Marvel Cinematic Universe)', path: '/collection/mcu-marvel-cinematic-universe' },
+  { slug: 'dc-universe-dceu-dcu', name: 'DC Universe (DCEU / DCU)', path: '/collection/dc-universe-dceu-dcu' },
+  { slug: 'south-indian-blockbusters', name: 'South Indian Blockbusters', path: '/collection/south-indian-blockbusters' },
+  { slug: 'korean-drama-must-watch', name: 'Korean Drama Must Watch', path: '/collection/korean-drama-must-watch' },
+  { slug: 'top-rated-hindi-dubbed-action', name: 'Top Rated Hindi Dubbed Action', path: '/collection/top-rated-hindi-dubbed-action' },
+  { slug: 'horror-night', name: 'Horror Night', path: '/collection/horror-night' },
+  { slug: 'thriller-mystery', name: 'Thriller & Mystery', path: '/collection/thriller-mystery' },
+  { slug: 'family-animation', name: 'Family & Animation', path: '/collection/family-animation' },
+  { slug: 'romantic-movies', name: 'Romantic Movies', path: '/collection/romantic-movies' },
+  { slug: 'shah-rukh-khan-collection', name: 'Shah Rukh Khan Collection', path: '/collection/shah-rukh-khan-collection' },
+  { slug: 'salman-khan-collection', name: 'Salman Khan Collection', path: '/collection/salman-khan-collection' },
+];
+
+const MLBD_LANGUAGES = [
+  'bangla', 'bangla-dubbed', 'hindi', 'hindi-dubbed', 'dual-audio', 'english',
+  'tamil', 'telugu', 'malayalam', 'kannada', 'korean', 'japanese', 'chinese',
+  'indonesian', 'turkish', 'spanish', 'french', 'german', 'italian', 'portuguese',
+  'punjabi', 'marathi', 'gujrati', 'malaysian', 'vietnamese', 'others',
+];
+
+const MLBD_GENRES = [
+  'action', 'adventure', 'animation', 'biographical', 'comedy', 'crime',
+  'documentary', 'drama', 'family', 'fantasy', 'historical', 'horror',
+  'music', 'musical', 'mystery', 'romance', 'sci-fi', 'sports',
+  'superhero', 'survival', 'suspense', 'thriller', 'war',
+];
+
+const MLBD_FILTER_OPTIONS = {
+  categories: ['movies', 'series', 'kdrama', 'anime', 'bollywood', 'hollywood', 'south'],
+  genres: [
+    'action', 'adventure', 'animation', 'comedy', 'crime', 'documentary', 'drama',
+    'family', 'fantasy', 'history', 'horror', 'music', 'mystery', 'romance',
+    'scifi', 'thriller', 'war', 'western', 'sport', 'biography',
+  ],
+  languages: [
+    'bangla', 'hindi', 'hindidub', 'dual', 'english', 'korean',
+    'japanese', 'chinese', 'tamil', 'telugu', 'malayalam',
+  ],
+};
+
+const MB_RANKING_PRESETS: Record<string, string> = {
+  top: '872031290915189720',
+  trending: '872031290915189720',
+  movies: '62133389738001440',
+  hollywood: '4771418302981753176',
+  action: '7269188813871016696',
+  series: '5475136475249497544',
+  anime: '7219449993227633120',
+};
 
 const UA_DESKTOP =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -54,6 +138,13 @@ export interface UnifiedApiBridge {
   getActiveMlbdOrigin: () => string;
   discoverMlbdOrigin: (force?: boolean) => Promise<string>;
   fetchMlbdCatalog: (category: string, page: number, search: string) => Promise<{ items: MovieCardItem[]; maxPage: number }>;
+  fetchMlbdFilter?: (params: {
+    cats?: string[];
+    genres?: string[];
+    langs?: string[];
+    years?: string[];
+    page?: number;
+  }) => Promise<{ items: MovieCardItem[]; maxPage: number; appliedPath: string }>;
   fetchMlbdDetail: (pathStr: string, titleHint?: string) => Promise<MovieDetailData | null>;
   fetchMbCatalog: (category: string, page: number, search: string) => Promise<{ items: MovieCardItem[]; maxPage: number }>;
   fetchMbDetail: (mbPath: string) => Promise<MovieDetailData>;
@@ -156,9 +247,11 @@ export function mountUnifiedApiV1AndAdmin(
       requireJwt?: boolean;
       cacheTtlMs?: number;
       cacheKey?: string;
+      lang?: string;
     }
   ): Promise<{ ok: boolean; status: number; host: string; data: unknown }> {
-    const cacheKey = opts?.cacheKey;
+    const reqLang = opts?.lang && ALLOWED_MB_LANGS.has(opts.lang) ? opts.lang : 'en';
+    const cacheKey = opts?.cacheKey ? `${opts.cacheKey}:lang=${reqLang}` : undefined;
     if (cacheKey) {
       const hit = v1Cache.get(cacheKey);
       if (hit !== undefined) {
@@ -184,7 +277,7 @@ export function mountUnifiedApiV1AndAdmin(
           'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka' }),
           'X-Vip-Restrict': '0',
           'X-No-High-Risk-Restrict': '1',
-          'X-Request-Lang': 'en',
+          'X-Request-Lang': reqLang,
         };
         if (!opts?.requireJwt) {
           headers['X-Client-Token'] = generateMovieBoxClientToken(serverClockOffsetSec);
@@ -805,12 +898,13 @@ export function mountUnifiedApiV1AndAdmin(
     const rec = (res.locals as { apiKeyRecord?: { label: string; plan: SubscriptionPlan; expiresAt: number | null; dailyLimit: number } }).apiKeyRecord;
     res.json({
       ok: true,
-      version: 'v2.1.0-strict-separated-dual-source',
+      version: 'v2.2.0-full-dual-source-parity',
       strictSourceSeparation: true,
+      supportedLanguages: Array.from(ALLOWED_MB_LANGS),
       streamMode: process.env.ENABLE_V1_STREAM_PROXY === 'true' ? 'direct-and-proxy' : 'direct-zero-bandwidth',
       upstreamSources: {
         movieBoxPrimary: MB_PRIMARY_API,
-        movieBoxWeb: [MB_LATEST_WEB, MB_CLASSIC_WEB],
+        movieBoxWeb: [MB_LATEST_WEB, MB_CLASSIC_WEB, MB_THEMOVIEBOX_WEB],
         movieBoxSports: MB_SPORTS_API,
         movieLinkBdActive: bridge.getActiveMlbdOrigin(),
       },
@@ -823,35 +917,95 @@ export function mountUnifiedApiV1AndAdmin(
           }
         : { label: 'Internal Client', plan: 'internal', expiresAt: 'lifetime' },
       endpoints: [
-        'GET /api/v1/home?source=all|moviebox|movielinkbd (Exact MovieBox Slideshow + Shelves + Separate MovieLinkBD Hubs)',
-        'GET /api/v1/catalog?category=/&page=1&source=all|moviebox|movielinkbd (Strictly Separated Buckets)',
-        'GET /api/v1/search?q=Inception&page=1&subjectType=0&source=all|moviebox|movielinkbd (Both Sites, Strictly Separated)',
-        'GET /api/v1/suggest?q=Squid&perPage=10&source=all|moviebox|movielinkbd',
-        'GET /api/v1/hot-search',
-        'GET /api/v1/trending?page=1&perPage=28',
-        'GET /api/v1/ranking?id=872031290915189720&page=1&perPage=20',
-        'GET /api/v1/filter?channelId=1&genre=Action&country=India&year=2026&sort=ForYou&page=1',
-        'GET /api/v1/filter-options',
-        'GET /api/v1/platform?platform=Netflix&page=1&perPage=6',
-        'GET /api/v1/details?source=moviebox&path=/mb/<id>/<slug>  OR  ?source=movielinkbd&path=/movie/<mlbd_slug>',
-        'GET /api/v1/stream?subjectId=<id>&detailPath=<slug>&se=0&ep=0',
+        'GET /api/v1/home?source=all|moviebox|movielinkbd&lang=en (Exact MovieBox Slideshow + Shelves + Separate MovieLinkBD Hubs)',
+        'GET /api/v1/categories (Complete Directory of ALL MovieBox Channels + 17 MovieLinkBD OTTs, 14 Collections, 26 Languages, 23 Genres, 18+, WWE)',
+        'GET /api/v1/catalog?category=/ott/chorki|/adult18plus|/web/midnight|/collection/mcu-marvel-cinematic-universe|/language/bangla-dubbed&page=1&source=all',
+        'GET /api/v1/search?q=Inception&page=1&subjectType=0&source=all|moviebox|movielinkbd&lang=en',
+        'GET /api/v1/suggest?q=Squid&perPage=10&source=all|moviebox|movielinkbd&lang=en',
+        'GET /api/v1/hot-search?lang=en',
+        'GET /api/v1/trending?page=1&perPage=28&lang=en',
+        'GET /api/v1/ranking?id=872031290915189720&list=top|movies|series|anime&source=all&page=1&lang=en',
+        'GET /api/v1/filter?source=all|moviebox|movielinkbd&channelId=1&cat=movies&genre=action&lang=bangla&year=2025&page=1',
+        'GET /api/v1/filter-options?lang=en (Both MovieBox & MovieLinkBD Filter Trees)',
+        'GET /api/v1/platform?platform=Netflix|chorki|hoichoi|bongo|deepto|iscreen|zee5|prime&source=all&page=1',
+        'GET /api/v1/details?title=Squid+Game  OR  ?id=<id>&slug=<slug>  OR  ?source=movielinkbd&path=/movie/<slug>',
+        'GET /api/v1/stream?title=Squid+Game&se=1&ep=1  OR  ?subjectId=<id>&detailPath=<slug>&se=0&ep=0',
         'GET /api/v1/captions?subjectId=<id>&streamId=<streamId>&detailPath=<slug>',
         'GET /api/v1/related?subjectId=<id>&page=1&perPage=18',
         'GET /api/v1/comments?subjectId=<id>&page=0&perPage=20',
         'GET /api/v1/staff?staffId=<id>&page=1&perPage=24',
-        'GET /api/v1/upcoming?page=1&perPage=24',
+        'GET /api/v1/upcoming?page=1&perPage=24&lang=en',
         'GET /api/v1/bottom-tabs',
         'GET /api/v1/sports/matches',
         'GET /api/v1/sports/leagues',
         'GET /api/v1/app-info',
-        'GET /api/v1/updates-24h?source=all|moviebox|movielinkbd (Strictly Separated)',
+        'GET /api/v1/updates-24h?source=all|moviebox|movielinkbd',
       ],
+    });
+  });
+
+  // 0b. COMPLETE CATEGORIES, OTTs, COLLECTIONS, LANGUAGES & GENRES DIRECTORY (Both Sites)
+  app.get('/api/v1/categories', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      separated: true,
+      supportedLanguages: Array.from(ALLOWED_MB_LANGS),
+      moviebox: {
+        source: 'moviebox',
+        hosts: [MB_PRIMARY_API, MB_LATEST_WEB, MB_CLASSIC_WEB, MB_THEMOVIEBOX_WEB],
+        channels: [
+          { slug: 'movies', name: 'Movies', path: '/web/movie', channelId: 1 },
+          { slug: 'tv-series', name: 'TV Series', path: '/web/tv-series', channelId: 2 },
+          { slug: 'animated-series', name: 'Animated Series / Animation', path: '/web/animated-series', channelId: 1006 },
+          { slug: 'midnight', name: 'Midnight / Short Drama', path: '/web/midnight', channelId: 7 },
+          { slug: 'anime', name: 'Anime', path: '/anime', channelId: 2 },
+          { slug: 'trending-drama', name: 'Trending Drama', path: '/category/trending-drama', channelId: 2 },
+          { slug: 'indian-cinema', name: 'Indian Cinema', path: '/category/indian-cinema', channelId: 1 },
+          { slug: 'western-tv', name: 'Western TV', path: '/category/western-tv', channelId: 2 },
+          { slug: 'arabic-drama', name: 'Arabic Drama', path: '/category/arabic-drama', channelId: 2 },
+        ],
+        rankingPresets: MB_RANKING_PRESETS,
+        platforms: ['Netflix', 'Prime Video', 'Disney+', 'Apple TV+', 'HBO', 'Hulu', 'Paramount+', 'Peacock'],
+      },
+      movielinkbd: {
+        source: 'movielinkbd',
+        activeMirror: bridge.getActiveMlbdOrigin(),
+        coreSections: [
+          { slug: 'latest', name: 'Latest Uploads', path: '/' },
+          { slug: 'movies', name: 'All Movies', path: '/type/movies' },
+          { slug: 'series', name: 'All TV Series', path: '/type/series' },
+          { slug: 'bollywood', name: 'Bollywood', path: '/bollywood' },
+          { slug: 'southIndian', name: 'South Indian', path: '/southIndian' },
+          { slug: 'anime', name: 'Anime', path: '/anime' },
+          { slug: 'drama', name: 'K-Drama / Asian Drama', path: '/drama' },
+          { slug: 'ongoing', name: 'Ongoing Series', path: '/ongoing' },
+          { slug: 'mostwatch-7d', name: 'Most Watched (7 Days)', path: '/mostwatch/7d' },
+          { slug: 'wwe', name: 'WWE / Wrestling', path: '/category/wwe' },
+          { slug: 'adult18plus', name: '18+ Adult', path: '/adult18plus' },
+        ],
+        ottPlatforms: MLBD_OTT_PLATFORMS,
+        collections: MLBD_COLLECTIONS,
+        languages: MLBD_LANGUAGES.map((slug) => ({ slug, path: `/language/${slug}` })),
+        genres: MLBD_GENRES.map((slug) => ({ slug, path: `/genre/${slug}` })),
+        filterOptions: MLBD_FILTER_OPTIONS,
+      },
+      usageExamples: {
+        chorkiOtt: '/api/v1/catalog?category=/ott/chorki&page=1&source=movielinkbd',
+        platformHub: '/api/v1/platform?platform=chorki&source=all',
+        adult18Plus: '/api/v1/catalog?category=/adult18plus&page=1&source=movielinkbd',
+        marvelCollection: '/api/v1/catalog?category=/collection/mcu-marvel-cinematic-universe&source=movielinkbd',
+        banglaDubbed: '/api/v1/catalog?category=/language/bangla-dubbed&page=1&source=all',
+        movieBoxMidnight: '/api/v1/catalog?category=/web/midnight&page=1&source=moviebox',
+        multiLangHome: '/api/v1/home?source=all&lang=hi',
+        mlbdFilter: '/api/v1/filter?source=movielinkbd&cat=movies&genre=action&lang=bangla&year=2025',
+      },
     });
   });
 
   // 1. HOME FEED (Exact 1:1 MovieBox Home Slideshow + Shelves + Suggestions + Strictly Separate MovieLinkBD Hubs)
   app.get('/api/v1/home', async (req: Request, res: Response) => {
     const source = String(req.query.source || 'all').toLowerCase();
+    const lang = resolveRequestLang(req);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
 
@@ -889,18 +1043,21 @@ export function mountUnifiedApiV1AndAdmin(
           ? callMovieBoxUpstream('/wefeed-h5api-bff/home?host=movie-box.co', {
               cacheKey: 'mb:home',
               cacheTtlMs: 3 * 60_000,
+              lang,
             })
           : Promise.resolve(null),
         includeMb
           ? callMovieBoxUpstream('/wefeed-h5api-bff/subject/everyone-search', {
               cacheKey: 'mb:everyone-search',
               cacheTtlMs: 10 * 60_000,
+              lang,
             })
           : Promise.resolve(null),
         includeMb
           ? callMovieBoxUpstream('/wefeed-h5api-bff/subject/trending?page=1&perPage=20', {
               cacheKey: 'mb:trending:1:20',
               cacheTtlMs: 5 * 60_000,
+              lang,
             })
           : Promise.resolve(null),
         includeMlbd ? fetchMlbdHubs() : Promise.resolve(null),
@@ -1013,6 +1170,7 @@ export function mountUnifiedApiV1AndAdmin(
     const perPage = Math.max(1, Math.min(36, parseInt(String(req.query.perPage || '24'), 10) || 24));
     const subjectType = Math.max(0, parseInt(String(req.query.subjectType || '0'), 10) || 0);
     const source = String(req.query.source || 'all').toLowerCase();
+    const lang = resolveRequestLang(req);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
 
@@ -1028,6 +1186,7 @@ export function mountUnifiedApiV1AndAdmin(
               method: 'POST',
               body: { keyword: q, page, perPage, subjectType },
               requireJwt: true,
+              lang,
               cacheKey: `mb:search:${q.toLowerCase()}:${page}:${perPage}:${subjectType}`,
               cacheTtlMs: 2 * 60_000,
             })
@@ -1081,6 +1240,7 @@ export function mountUnifiedApiV1AndAdmin(
     const q = String(req.query.q || req.query.keyword || '').trim();
     const perPage = Math.max(1, Math.min(20, parseInt(String(req.query.perPage || '10'), 10) || 10));
     const source = String(req.query.source || 'all').toLowerCase();
+    const lang = resolveRequestLang(req);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
 
@@ -1094,6 +1254,7 @@ export function mountUnifiedApiV1AndAdmin(
         ? callMovieBoxUpstream('/wefeed-h5api-bff/subject/search-suggest', {
             method: 'POST',
             body: { keyword: q, perPage },
+            lang,
             cacheKey: `mb:suggest:${q.toLowerCase()}:${perPage}`,
             cacheTtlMs: 3 * 60_000,
           })
@@ -1111,88 +1272,258 @@ export function mountUnifiedApiV1AndAdmin(
       ok: true,
       separated: true,
       query: q,
+      lang,
       moviebox: includeMb ? { source: 'moviebox', items: Array.isArray(mbSugData.items) ? mbSugData.items : [] } : null,
       movielinkbd: includeMlbd ? { source: 'movielinkbd', items: mlbdSug } : null,
     });
   });
 
   // 5. HOT / EVERYONE SEARCHING (#4)
-  app.get('/api/v1/hot-search', async (_req: Request, res: Response) => {
+  app.get('/api/v1/hot-search', async (req: Request, res: Response) => {
+    const lang = resolveRequestLang(req);
     const r = await callMovieBoxUpstream('/wefeed-h5api-bff/subject/everyone-search', {
+      lang,
       cacheKey: 'mb:everyone-search',
       cacheTtlMs: 10 * 60_000,
     });
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, data: r.data });
+    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, lang, data: r.data });
   });
 
   // 6. GLOBAL TRENDING (#5)
   app.get('/api/v1/trending', async (req: Request, res: Response) => {
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(40, parseInt(String(req.query.perPage || '28'), 10) || 28));
+    const lang = resolveRequestLang(req);
     const r = await callMovieBoxUpstream(`/wefeed-h5api-bff/subject/trending?page=${page}&perPage=${perPage}`, {
+      lang,
       cacheKey: `mb:trending:${page}:${perPage}`,
       cacheTtlMs: 5 * 60_000,
     });
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, data: r.data });
+    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, lang, data: r.data });
   });
 
-  // 7. OFFICIAL RANKING LIST / TOP CHARTS (#6)
+  // 7. OFFICIAL RANKING LIST / TOP CHARTS (#6 — Supports ?id= OR ?list=top|movies|series|anime + optional MovieLinkBD /mostwatch/7d)
   app.get('/api/v1/ranking', async (req: Request, res: Response) => {
-    const id = String(req.query.id || '872031290915189720').trim();
+    const listPreset = String(req.query.list || '').trim().toLowerCase();
+    const id = String(req.query.id || MB_RANKING_PRESETS[listPreset] || '872031290915189720').trim();
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(40, parseInt(String(req.query.perPage || '20'), 10) || 20));
-    const r = await callMovieBoxUpstream(
-      `/wefeed-h5api-bff/ranking-list/content?id=${encodeURIComponent(id)}&page=${page}&perPage=${perPage}`,
-      {
-        cacheKey: `mb:ranking:${id}:${page}:${perPage}`,
-        cacheTtlMs: 10 * 60_000,
-      }
-    );
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, data: r.data });
+    const source = String(req.query.source || 'moviebox').toLowerCase();
+    const lang = resolveRequestLang(req);
+    const includeMb = source !== 'movielinkbd';
+    const includeMlbd = source === 'all' || source === 'movielinkbd';
+
+    const [mbRes, mlbdRes] = await Promise.all([
+      includeMb
+        ? callMovieBoxUpstream(
+            `/wefeed-h5api-bff/ranking-list/content?id=${encodeURIComponent(id)}&page=${page}&perPage=${perPage}`,
+            {
+              lang,
+              cacheKey: `mb:ranking:${id}:${page}:${perPage}`,
+              cacheTtlMs: 10 * 60_000,
+            }
+          )
+        : Promise.resolve(null),
+      includeMlbd
+        ? bridge.fetchMlbdCatalog('/mostwatch/7d', page, '').catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }))
+        : Promise.resolve(null),
+    ]);
+
+    const mlbdItems = mlbdRes ? tagMovieLinkBdCards(mlbdRes.items) : [];
+    const ok = Boolean((mbRes && mbRes.ok) || (mlbdRes && mlbdItems.length > 0));
+    res.status(ok ? 200 : mbRes?.status || 502).json({
+      ok,
+      source,
+      id,
+      lang,
+      presets: MB_RANKING_PRESETS,
+      data: includeMb ? mbRes?.data ?? null : { items: mlbdItems, maxPage: mlbdRes?.maxPage || 1 },
+      moviebox: includeMb ? mbRes?.data ?? null : null,
+      movielinkbd: includeMlbd
+        ? {
+            source: 'movielinkbd',
+            activeMirror: bridge.getActiveMlbdOrigin(),
+            path: '/mostwatch/7d',
+            total: mlbdItems.length,
+            maxPage: mlbdRes?.maxPage || 1,
+            items: mlbdItems,
+          }
+        : null,
+    });
   });
 
-  // 8. BROWSE / FILTER (#7)
+  // 8. DUAL-SOURCE BROWSE / FILTER (#7 — Supports MovieBox /subject/filter AND MovieLinkBD /filter?cat[]&genre[]&lang[]&yr[])
   app.get('/api/v1/filter', async (req: Request, res: Response) => {
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(36, parseInt(String(req.query.perPage || '24'), 10) || 24));
     const channelId = Math.max(1, parseInt(String(req.query.channelId || '1'), 10) || 1);
+    const source = String(req.query.source || (req.query.cat ? 'all' : 'moviebox')).toLowerCase();
+    const lang = resolveRequestLang(req);
+    const includeMb = source !== 'movielinkbd';
+    const includeMlbd = source === 'all' || source === 'movielinkbd';
+
+    const splitCsv = (val: unknown): string[] => {
+      if (Array.isArray(val)) return val.flatMap((v) => String(v || '').split(',')).map((s) => s.trim()).filter(Boolean);
+      return String(val || '').split(',').map((s) => s.trim()).filter(Boolean);
+    };
+
     const body: Record<string, unknown> = { page, perPage, channelId };
     if (req.query.genre) body.genre = String(req.query.genre);
     if (req.query.country) body.country = String(req.query.country);
     if (req.query.year) body.year = String(req.query.year);
     if (req.query.sort) body.sort = String(req.query.sort);
+    if (req.query.classify) body.classify = String(req.query.classify);
 
-    const r = await callMovieBoxUpstream('/wefeed-h5api-bff/subject/filter', {
-      method: 'POST',
-      body,
-      cacheKey: `mb:filter:${JSON.stringify(body)}`,
-      cacheTtlMs: 5 * 60_000,
+    const mlbdCats = splitCsv(req.query.cat || req.query.category);
+    const mlbdGenres = splitCsv(req.query.genre);
+    const mlbdLangs = splitCsv(req.query.language || req.query.mlbdLang || (source === 'movielinkbd' ? req.query.lang : ''));
+    const mlbdYears = splitCsv(req.query.year || req.query.yr);
+
+    const [mbRes, mlbdRes] = await Promise.all([
+      includeMb
+        ? callMovieBoxUpstream('/wefeed-h5api-bff/subject/filter', {
+            method: 'POST',
+            body,
+            lang,
+            cacheKey: `mb:filter:${JSON.stringify(body)}`,
+            cacheTtlMs: 5 * 60_000,
+          })
+        : Promise.resolve(null),
+      includeMlbd && bridge.fetchMlbdFilter
+        ? bridge
+            .fetchMlbdFilter({
+              cats: mlbdCats,
+              genres: mlbdGenres,
+              langs: mlbdLangs,
+              years: mlbdYears,
+              page,
+            })
+            .catch(() => ({ items: [] as MovieCardItem[], maxPage: 1, appliedPath: '/filter' }))
+        : Promise.resolve(null),
+    ]);
+
+    const mlbdItems = mlbdRes ? tagMovieLinkBdCards(mlbdRes.items) : [];
+    const ok = Boolean((mbRes && mbRes.ok) || (mlbdRes && mlbdItems.length > 0) || includeMlbd);
+    res.status(ok ? 200 : mbRes?.status || 502).json({
+      ok,
+      separated: true,
+      source,
+      page,
+      lang,
+      data: includeMb ? mbRes?.data ?? null : { items: mlbdItems, maxPage: mlbdRes?.maxPage || 1 },
+      moviebox: includeMb ? mbRes?.data ?? null : null,
+      movielinkbd: includeMlbd
+        ? {
+            source: 'movielinkbd',
+            activeMirror: bridge.getActiveMlbdOrigin(),
+            appliedPath: mlbdRes?.appliedPath || '/filter',
+            total: mlbdItems.length,
+            maxPage: mlbdRes?.maxPage || 1,
+            items: mlbdItems,
+          }
+        : null,
     });
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, data: r.data });
   });
 
-  // 9. FILTER OPTIONS TREE (#8)
-  app.get('/api/v1/filter-options', async (_req: Request, res: Response) => {
+  // 9. FILTER OPTIONS TREE (#8 — Both MovieBox & MovieLinkBD)
+  app.get('/api/v1/filter-options', async (req: Request, res: Response) => {
+    const lang = resolveRequestLang(req);
     const r = await callMovieBoxUpstream('/wefeed-h5api-bff/filter', {
+      lang,
       cacheKey: 'mb:filter-tree',
       cacheTtlMs: 60 * 60_000,
     });
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, data: r.data });
+    res.status(r.ok ? 200 : r.status).json({
+      ok: r.ok,
+      lang,
+      data: r.data,
+      moviebox: r.data,
+      movielinkbd: MLBD_FILTER_OPTIONS,
+    });
   });
 
-  // 10. OTT PLATFORM PLAYLIST (#9 — enforces perPage <= 6 to prevent MovieBox 400 error!)
+  // 10. DUAL-SOURCE OTT PLATFORM PLAYLIST (#9 — Supports MovieBox Platforms + ALL 17 MovieLinkBD OTTs like Chorki/Hoichoi/Bongo/Deepto/iScreen/Zee5/Netflix)
   app.get('/api/v1/platform', async (req: Request, res: Response) => {
-    const platform = String(req.query.platform || 'Netflix').trim();
+    const rawPlatform = String(req.query.platform || 'Netflix').trim();
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(6, parseInt(String(req.query.perPage || '6'), 10) || 6));
-    const r = await callMovieBoxUpstream(
-      `/wefeed-h5api-bff/platform/play-list?page=${page}&perPage=${perPage}&platform=${encodeURIComponent(platform)}`,
-      {
-        cacheKey: `mb:platform:${platform}:${page}:${perPage}`,
-        cacheTtlMs: 10 * 60_000,
-      }
-    );
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, platform, perPage, data: r.data });
+    const lang = resolveRequestLang(req);
+
+    const normalizedSlug = rawPlatform.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const mlbdOttSlugMap: Record<string, string> = {
+      chorki: 'chorki',
+      hoichoi: 'hoichoi',
+      bongo: 'bongo',
+      bongobd: 'bongo',
+      deepto: 'deepto',
+      deeptoplay: 'deepto',
+      iscreen: 'iscreen',
+      netflix: 'netflix',
+      prime: 'prime',
+      primevideo: 'prime',
+      amazonprime: 'prime',
+      jiohotstar: 'jiohotstar',
+      hotstar: 'jiohotstar',
+      disneyhotstar: 'jiohotstar',
+      zee5: 'zee5',
+      sonyliv: 'sonyliv',
+      mxplayer: 'mxplayer',
+      crunchyroll: 'crunchyroll',
+      disney: 'disney',
+      disneyplus: 'disney',
+      hbomax: 'hbomax',
+      hbo: 'hbomax',
+      hulu: 'hulu',
+      paramount: 'paramount',
+      paramountplus: 'paramount',
+      viki: 'viki',
+    };
+    const matchedMlbdOtt = mlbdOttSlugMap[normalizedSlug] || '';
+    const isMlbdExclusiveOtt = ['chorki', 'hoichoi', 'bongo', 'deepto', 'iscreen', 'zee5', 'sonyliv', 'mxplayer', 'jiohotstar'].includes(matchedMlbdOtt);
+
+    const source = String(req.query.source || (isMlbdExclusiveOtt ? 'movielinkbd' : 'all')).toLowerCase();
+    const includeMb = source !== 'movielinkbd';
+    const includeMlbd = source !== 'moviebox' && Boolean(matchedMlbdOtt);
+
+    const [mbRes, mlbdRes] = await Promise.all([
+      includeMb
+        ? callMovieBoxUpstream(
+            `/wefeed-h5api-bff/platform/play-list?page=${page}&perPage=${perPage}&platform=${encodeURIComponent(rawPlatform)}`,
+            {
+              lang,
+              cacheKey: `mb:platform:${rawPlatform}:${page}:${perPage}`,
+              cacheTtlMs: 10 * 60_000,
+            }
+          )
+        : Promise.resolve(null),
+      includeMlbd
+        ? bridge.fetchMlbdCatalog(`/ott/${matchedMlbdOtt}`, page, '').catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }))
+        : Promise.resolve(null),
+    ]);
+
+    const mlbdItems = mlbdRes ? tagMovieLinkBdCards(mlbdRes.items) : [];
+    const ok = Boolean((mbRes && mbRes.ok) || (mlbdRes && mlbdItems.length > 0));
+    res.status(ok ? 200 : mbRes?.status || 502).json({
+      ok,
+      separated: true,
+      source,
+      platform: rawPlatform,
+      perPage,
+      lang,
+      availableMlbdOtts: MLBD_OTT_PLATFORMS.map((o) => o.slug),
+      data: includeMb && mbRes?.ok ? mbRes.data : includeMlbd ? { items: mlbdItems, maxPage: mlbdRes?.maxPage || 1 } : mbRes?.data ?? null,
+      moviebox: includeMb ? mbRes?.data ?? null : null,
+      movielinkbd: includeMlbd
+        ? {
+            source: 'movielinkbd',
+            activeMirror: bridge.getActiveMlbdOrigin(),
+            ottPath: `/ott/${matchedMlbdOtt}`,
+            total: mlbdItems.length,
+            maxPage: mlbdRes?.maxPage || 1,
+            items: mlbdItems,
+          }
+        : null,
+    });
   });
 
   async function resolveTitleToMovieBoxSubject(
@@ -1511,11 +1842,12 @@ export function mountUnifiedApiV1AndAdmin(
   app.get('/api/v1/upcoming', async (req: Request, res: Response) => {
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(36, parseInt(String(req.query.perPage || '24'), 10) || 24));
+    const lang = resolveRequestLang(req);
     const r = await callMovieBoxUpstream(
       `/wefeed-h5api-bff/upcoming-subject-list?page=${page}&perPage=${perPage}`,
-      { cacheKey: `mb:upcoming:${page}:${perPage}`, cacheTtlMs: 20 * 60_000 }
+      { lang, cacheKey: `mb:upcoming:${page}:${perPage}`, cacheTtlMs: 20 * 60_000 }
     );
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, data: r.data });
+    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, lang, data: r.data });
   });
 
   // 18. BOTTOM TABS CONFIG (#17)
