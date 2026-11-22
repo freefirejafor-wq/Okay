@@ -158,21 +158,42 @@ export function renderAdminPortalHtml(): string {
     const origin = window.location.origin;
     const k = sampleKey || 'YOUR_CLIENT_API_KEY';
     $('snippetBox').textContent =
-      '// 1) Website Home (Exact MovieBox Slideshow + Shelves + Separate MovieLinkBD Hub — ZERO mixing):\\n' +
+      '=== BASE URL & AUTH ===\\n' +
+      'Base URL: ' + origin + '\\n' +
+      'Header:   x-api-key: ' + k + '\\n' +
+      'Or Query: ?api_key=' + k + '\\n' +
+      'Browser Test: ' + origin + '/api/v1/home?source=all&api_key=' + k + '\\n\\n' +
+      '=== ALL 23 LIVE ENDPOINTS (MovieBox + MovieLinkBD) ===\\n' +
+      '1.  GET ' + origin + '/api/v1/home?source=all\\n' +
+      '2.  GET ' + origin + '/api/v1/catalog?category=/&page=1&source=all\\n' +
+      '3.  GET ' + origin + '/api/v1/search?q=Inception&page=1&source=all\\n' +
+      '4.  GET ' + origin + '/api/v1/suggest?q=aven&source=all\\n' +
+      '5.  GET ' + origin + '/api/v1/updates-24h?source=all\\n' +
+      '6.  GET ' + origin + '/api/v1/details?id={subjectId}&slug={detailPath}\\n' +
+      '7.  GET ' + origin + '/api/v1/stream?subjectId={id}&detailPath={slug}&se=1&ep=1\\n' +
+      '8.  GET ' + origin + '/api/v1/captions?subjectId={id}&streamId={streamId}\\n' +
+      '9.  GET ' + origin + '/api/v1/related?subjectId={id}&page=1\\n' +
+      '10. GET ' + origin + '/api/v1/comments?subjectId={id}&page=0\\n' +
+      '11. GET ' + origin + '/api/v1/staff?staffId={id}&page=1\\n' +
+      '12. GET ' + origin + '/api/v1/trending?page=1&perPage=28\\n' +
+      '13. GET ' + origin + '/api/v1/ranking?id=872031290915189720&page=1\\n' +
+      '14. GET ' + origin + '/api/v1/hot-search\\n' +
+      '15. GET ' + origin + '/api/v1/filter?channelId=1&genre=Action&year=2025&page=1\\n' +
+      '16. GET ' + origin + '/api/v1/filter-options\\n' +
+      '17. GET ' + origin + '/api/v1/platform?platform=Netflix&page=1\\n' +
+      '18. GET ' + origin + '/api/v1/upcoming?page=1\\n' +
+      '19. GET ' + origin + '/api/v1/sports/matches\\n' +
+      '20. GET ' + origin + '/api/v1/sports/leagues\\n' +
+      '21. GET ' + origin + '/api/v1/bottom-tabs\\n' +
+      '22. GET ' + origin + '/api/v1/app-info\\n' +
+      '23. GET ' + origin + '/api/v1/status\\n\\n' +
+      '=== 1) WEBSITE (JavaScript fetch) ===\\n' +
       'const home = await fetch("' + origin + '/api/v1/home?source=all", {\\n' +
       '  headers: { "x-api-key": "' + k + '" }\\n' +
       '}).then(r => r.json());\\n' +
-      '// home.moviebox.heroSlideshow  -> Exact MovieBox Home Slideshow Banners\\n' +
-      '// home.moviebox.shelves        -> Exact MovieBox Home Rows & Suggestions\\n' +
-      '// home.moviebox.hotSearchSuggestions -> MovieBox Trending Searches\\n' +
-      '// home.movielinkbd.latestUploads -> Separate MovieLinkBD Section\\n\\n' +
-      '// 2) Dual-Site Search (Both Sites Returned, Strictly Separated):\\n' +
-      'const res = await fetch("' + origin + '/api/v1/search?q=Inception&source=all", {\\n' +
-      '  headers: { "x-api-key": "' + k + '" }\\n' +
-      '}).then(r => r.json());\\n' +
-      '// res.moviebox.items     -> Only MovieBox Results\\n' +
-      '// res.movielinkbd.items  -> Only MovieLinkBD Results\\n\\n' +
-      '// 3) Android APK (Kotlin / OkHttp — Direct CDN MP4, 0% Server Video Load):\\n' +
+      '// home.moviebox     -> MovieBox Slideshow & Shelves\\n' +
+      '// home.movielinkbd  -> MovieLinkBD Latest Section\\n\\n' +
+      '=== 2) ANDROID APK (Kotlin / OkHttp — Direct CDN MP4, 0% Server Load) ===\\n' +
       'val req = Request.Builder()\\n' +
       '  .url("' + origin + '/api/v1/stream?subjectId=2190807691784770592&detailPath=lucifer-UQASHYbVPB2&se=1&ep=1")\\n' +
       '  .header("x-api-key", "' + k + '")\\n' +
