@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { Express, NextFunction, Request, Response } from 'express';
 import { SUBSCRIPTION_PLANS, type SubscriptionPlan, type ZeroBloatApiKeyStore } from './apiKeyStore.ts';
 import { renderAdminPortalHtml } from './adminDashboardHtml.ts';
+import { renderClientTesterHtml } from './clientTesterHtml.ts';
 import type { MovieCardItem, MovieDetailData, StreamSource, DirectDownloadButton } from '../src/types/cinema.ts';
 
 export const MB_PRIMARY_API = 'https://h5-api.aoneroom.com';
@@ -570,6 +571,13 @@ export function mountUnifiedApiV1AndAdmin(
     res.send(renderAdminPortalHtml());
   });
 
+  // Live Client Tester Portal (/tester & /trial alias — buyers test their key live in browser)
+  app.get(['/tester', '/trial'], (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(renderClientTesterHtml());
+  });
+
   app.get('/api/admin/status', (_req: Request, res: Response) => {
     const telegramConfigured = Boolean(
       (process.env.TELEGRAM_BOT_TOKEN || '').trim() && (process.env.TELEGRAM_ADMIN_IDS || '').trim()
@@ -759,7 +767,7 @@ export function mountUnifiedApiV1AndAdmin(
 
     // Internal same-app web preview bypass when explicitly signed by the built-in client
     const hasInternalSig = Boolean(req.headers['x-cp-sig']) && req.headers['x-cp-client'] === 'cp-web-v4';
-    const rawKey = String(req.headers['x-api-key'] || req.query.api_key || '').trim();
+    const rawKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
 
     if (!rawKey && hasInternalSig) {
       next();
@@ -773,7 +781,7 @@ export function mountUnifiedApiV1AndAdmin(
       res.status(check.status || 403).json({
         ok: false,
         error: check.error || 'Unauthorized',
-        hint: 'Pass a valid API key in the x-api-key header (or ?api_key=). Contact admin to get a Trial / Monthly / Lifetime key.',
+        hint: 'Pass a valid API key in the x-api-key header, ?api_key=, or ?apiKey= parameter. Contact admin to get a Trial / Monthly / Lifetime key.',
       });
       return;
     }
@@ -1187,22 +1195,94 @@ export function mountUnifiedApiV1AndAdmin(
     res.status(r.ok ? 200 : r.status).json({ ok: r.ok, platform, perPage, data: r.data });
   });
 
-  // 11. FULL DETAILS — Strictly Source-Isolated (MovieBox & MovieLinkBD episodes/seasons NEVER mix)
+  async function resolveTitleToMovieBoxSubject(
+    rawTitle: string
+  ): Promise<{ subjectId: string; detailPath: string; title: string; isSeries: boolean } | null> {
+    const clean = (rawTitle || '').trim().slice(0, 120);
+    if (!clean) return null;
+    const cacheKey = `mb:title-resolve:${clean.toLowerCase()}`;
+    const cached = v1Cache.get(cacheKey) as
+      | { subjectId: string; detailPath: string; title: string; isSeries: boolean }
+      | undefined;
+    if (cached) return cached;
+
+    const searchRes = await callMovieBoxUpstream('/wefeed-h5api-bff/subject/search', {
+      method: 'POST',
+      body: { keyword: clean, page: 1, perPage: 6, subjectType: 0 },
+      requireJwt: true,
+    });
+    const items = Array.isArray((searchRes.data as { items?: unknown[] })?.items)
+      ? ((searchRes.data as { items: unknown[] }).items)
+      : [];
+    const cards = items
+      .map((raw) => mapMovieBoxRawSubjectToCard(raw))
+      .filter((c): c is TaggedApiCard => c !== null && Boolean(c.subjectId));
+
+    if (cards.length === 0) return null;
+    const low = clean.toLowerCase();
+    const best =
+      cards.find((c) => c.title.toLowerCase() === low) ||
+      cards.find((c) => c.title.toLowerCase().startsWith(low)) ||
+      cards[0];
+
+    const resolved = {
+      subjectId: best.subjectId || '',
+      detailPath: best.detailPath || 'movie',
+      title: best.title || clean,
+      isSeries: best.typeBadge === 'SERIES',
+    };
+    if (resolved.subjectId) {
+      v1Cache.set(cacheKey, resolved, 10 * 60_000);
+      return resolved;
+    }
+    return null;
+  }
+
+  // 11. FULL DETAILS — Strictly Source-Isolated (Supports ?path=, ?id=, OR direct ?title=)
   app.get('/api/v1/details', async (req: Request, res: Response) => {
     const rawPath = String(req.query.path || req.query.url || '').trim();
     const subjectId = String(req.query.id || req.query.subjectId || '').trim();
     const slug = String(req.query.slug || req.query.detailPath || 'movie').trim();
-    const titleHint = String(req.query.title || '').trim();
+    const titleHint = String(req.query.title || req.query.q || '').trim().slice(0, 120);
     const explicitSource = String(req.query.source || '').trim().toLowerCase();
 
     let targetPath = rawPath;
     if (!targetPath && subjectId) {
       targetPath = `/mb/${subjectId}/${slug}`;
     }
+
+    // Direct ?title= resolution when neither ?path= nor ?id= is provided
+    if (!targetPath && titleHint) {
+      if (explicitSource === 'movielinkbd') {
+        const mlRes = await bridge
+          .fetchMlbdCatalog('/', 1, titleHint)
+          .catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }));
+        if (mlRes.items[0]?.path) {
+          targetPath = mlRes.items[0].path;
+        }
+      } else {
+        const mbMatch = await resolveTitleToMovieBoxSubject(titleHint);
+        if (mbMatch?.subjectId) {
+          targetPath = `/mb/${mbMatch.subjectId}/${mbMatch.detailPath}`;
+        } else if (explicitSource !== 'moviebox') {
+          const mlRes = await bridge
+            .fetchMlbdCatalog('/', 1, titleHint)
+            .catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }));
+          if (mlRes.items[0]?.path) {
+            targetPath = mlRes.items[0].path;
+          }
+        }
+      }
+      if (!targetPath) {
+        res.status(404).json({ ok: false, error: `No title found matching "${titleHint}".` });
+        return;
+      }
+    }
+
     if (!targetPath) {
       res.status(400).json({
         ok: false,
-        error: 'Provide ?path=/mb/<subjectId>/<slug>, ?id=<subjectId>, or ?path=/movie/<mlbd-slug>',
+        error: 'Provide ?title=Squid+Game, ?id=<subjectId>, or ?path=/mb/<subjectId>/<slug> or /movie/<mlbd-slug>',
       });
       return;
     }
@@ -1236,7 +1316,7 @@ export function mountUnifiedApiV1AndAdmin(
       }
 
       const apiOrigin = getPublicApiOrigin(req);
-      const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || '').trim();
+      const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
 
       // Strictly strip any cross-source relatedSeasons & resolve client-playable direct HTTPS URLs
       const isolatedRelatedSeasons = isMovieBoxPath
@@ -1278,21 +1358,40 @@ export function mountUnifiedApiV1AndAdmin(
     }
   });
 
-  // 12. DIRECT MP4 PLAY STREAMS (#11 — Zero bandwidth on owner's server!)
+  // 12. DIRECT MP4 PLAY STREAMS (#11 — Supports ?subjectId= OR direct ?title=Squid+Game&se=1&ep=1)
   app.get('/api/v1/stream', async (req: Request, res: Response) => {
-    const subjectId = String(req.query.subjectId || req.query.id || '').trim();
-    const detailPath = String(req.query.detailPath || req.query.slug || 'movie').trim();
-    const se = Math.max(0, parseInt(String(req.query.se || req.query.season || '0'), 10) || 0);
-    const ep = Math.max(0, parseInt(String(req.query.ep || req.query.episode || '0'), 10) || 0);
-    const title = String(req.query.title || detailPath).trim();
+    let subjectId = String(req.query.subjectId || req.query.id || '').trim();
+    let detailPath = String(req.query.detailPath || req.query.slug || 'movie').trim();
+    let se = Math.max(0, parseInt(String(req.query.se || req.query.season || '0'), 10) || 0);
+    let ep = Math.max(0, parseInt(String(req.query.ep || req.query.episode || '0'), 10) || 0);
+    const titleQuery = String(req.query.title || req.query.q || '').trim().slice(0, 120);
+    let title = titleQuery || detailPath;
     const lang = String(req.query.lang || 'Original Audio').trim();
 
-    if (!subjectId) {
-      res.status(400).json({ ok: false, error: 'Missing ?subjectId= parameter.' });
-      return;
-    }
-
     try {
+      if (!subjectId && titleQuery) {
+        const matched = await resolveTitleToMovieBoxSubject(titleQuery);
+        if (!matched) {
+          res.status(404).json({ ok: false, error: `No streamable title found for "${titleQuery}".` });
+          return;
+        }
+        subjectId = matched.subjectId;
+        detailPath = matched.detailPath;
+        title = matched.title;
+        if (matched.isSeries && se === 0 && ep === 0) {
+          se = 1;
+          ep = 1;
+        }
+      }
+
+      if (!subjectId) {
+        res.status(400).json({
+          ok: false,
+          error: 'Provide ?subjectId=<id> or ?title=Squid+Game&se=1&ep=1.',
+        });
+        return;
+      }
+
       const jwt = await ensureMovieBoxJwt(false);
       const [playRes, imdbId] = await Promise.all([
         bridge.fetchMbPlayStreams(subjectId, detailPath, se, ep, title, lang, jwt.cookie),
@@ -1303,7 +1402,7 @@ export function mountUnifiedApiV1AndAdmin(
       ]);
       const embedBackups = bridge.buildEmbedBackups(imdbId, se, ep, title, lang);
       const apiOrigin = getPublicApiOrigin(req);
-      const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || '').trim();
+      const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
       const clientDirectSources = mapClientSources(playRes.sources, apiOrigin, rawApiKey);
       const clientEmbedSources = mapClientSources(embedBackups, apiOrigin, rawApiKey);
       const clientDownloads = mapClientDownloadButtons(playRes.buttons, apiOrigin, rawApiKey);
@@ -1311,6 +1410,7 @@ export function mountUnifiedApiV1AndAdmin(
       res.json({
         ok: true,
         mode: 'direct-zero-bandwidth',
+        resolvedTitle: title,
         subjectId,
         detailPath,
         season: se,

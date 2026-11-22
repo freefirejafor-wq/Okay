@@ -4537,7 +4537,7 @@ async function startServer() {
 
       // Allow licensed external Website / Android APK clients holding a valid API key to use stream/subtitle fallback routes
       const streamApiKey = isStreamOrSubRoute
-        ? String(req.headers['x-api-key'] || req.query.api_key || '').trim()
+        ? String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim()
         : '';
       let isLicensedStreamClient = false;
       if (isStreamOrSubRoute && streamApiKey && activeApiKeyStore) {

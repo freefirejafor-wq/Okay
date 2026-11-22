@@ -1,0 +1,438 @@
+export function renderClientTesterHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CinePulse API — Live Client Tester Portal</title>
+  <style>
+    :root {
+      --bg: #0a0d13;
+      --surface: #121722;
+      --surface2: #181f2e;
+      --border: rgba(255,255,255,0.09);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #00e68a;
+      --accent-dim: rgba(0,230,138,0.14);
+      --blue: #38bdf8;
+      --danger: #f87171;
+      --warn: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 20px 16px 64px; }
+    .header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 38px; height: 38px; border-radius: 10px; background: var(--accent);
+      color: #04130c; font-weight: 900; font-size: 18px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 13px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 16px; margin-bottom: 16px;
+    }
+    .card-title { font-size: 14px; font-weight: 700; margin: 0 0 12px; color: #e2e8f0; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+    label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
+    input, select {
+      width: 100%; padding: 10px 12px; border-radius: 9px;
+      border: 1px solid var(--border); background: #0c1018; color: var(--text);
+      font-size: 13px; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      padding: 9px 14px; border-radius: 9px; border: 1px solid transparent;
+      font-weight: 700; font-size: 12.5px; cursor: pointer;
+      background: var(--accent); color: #04130c; transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.9; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.sec { background: var(--surface2); color: var(--text); border-color: var(--border); }
+    button.blue { background: rgba(56,189,248,0.16); color: #7dd3fc; border-color: rgba(56,189,248,0.35); }
+    button.red { background: rgba(248,113,113,0.14); color: #fca5a5; border-color: rgba(248,113,113,0.35); }
+    .status-bar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+      background: var(--surface2); border: 1px solid var(--border); font-size: 12.5px;
+    }
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 6px; font-weight: 700; font-size: 11.5px;
+      background: var(--accent-dim); color: var(--accent);
+    }
+    .badge.err { background: rgba(248,113,113,0.15); color: var(--danger); }
+    .badge.blue { background: rgba(56,189,248,0.15); color: var(--blue); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    pre {
+      margin: 0; background: #070a0f; border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px; overflow: auto; max-height: 460px;
+      font-size: 12px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word;
+    }
+    .url-bar {
+      display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap;
+    }
+    .url-bar input { flex: 1; min-width: 240px; }
+    .video-box {
+      margin-top: 12px; background: #000; border-radius: 10px; overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .video-box video { width: 100%; max-height: 360px; display: block; background: #000; }
+    .hidden { display: none; }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div class="brand">
+      <div class="logo">CP</div>
+      <div>
+        <h1>CinePulse Unified API — Live Client Tester</h1>
+        <div class="sub">MovieBox + MovieLinkBD Dual-Source API · 23 Endpoints · Website &amp; Android APK Ready</div>
+      </div>
+    </div>
+    <span class="badge blue" id="originBadge"></span>
+  </div>
+
+  <!-- 1. API Key & Plan Status -->
+  <div class="card">
+    <div class="card-title">
+      <span>1. API Key Authentication</span>
+      <span class="sub">Supports Header <code>x-api-key</code>, <code>?api_key=</code> or <code>?apiKey=</code></span>
+    </div>
+    <div class="url-bar">
+      <input id="apiKeyInput" type="text" class="mono" placeholder="Paste your cp_live_... API key here" autocomplete="off" />
+      <button id="checkKeyBtn">Verify Key &amp; Quota</button>
+    </div>
+    <div id="keyStatusBar" class="status-bar hidden"></div>
+  </div>
+
+  <!-- 2. Parameters & Quick Endpoint Actions -->
+  <div class="card">
+    <div class="card-title">
+      <span>2. Live Endpoint Explorer (23 Endpoints)</span>
+      <span class="sub">Click any button to fetch live JSON immediately</span>
+    </div>
+    <div class="grid" style="margin-bottom: 12px;">
+      <div>
+        <label for="sourceSelect">Source Filter</label>
+        <select id="sourceSelect">
+          <option value="all" selected>All (MovieBox + MovieLinkBD)</option>
+          <option value="moviebox">MovieBox Only</option>
+          <option value="movielinkbd">MovieLinkBD Only</option>
+        </select>
+      </div>
+      <div>
+        <label for="queryInput">Title / Search Keyword</label>
+        <input id="queryInput" type="text" value="Squid Game" placeholder="e.g. Squid Game, Inception, Pushpa" />
+      </div>
+      <div>
+        <label for="seasonInput">Season (se)</label>
+        <input id="seasonInput" type="number" min="0" value="1" />
+      </div>
+      <div>
+        <label for="episodeInput">Episode (ep)</label>
+        <input id="episodeInput" type="number" min="0" value="1" />
+      </div>
+      <div>
+        <label for="endpointSelect">All 23 Endpoints</label>
+        <select id="endpointSelect">
+          <option value="/api/v1/home?source={source}">1. Home (Both Sites)</option>
+          <option value="/api/v1/catalog?category=/&page=1&source={source}">2. Catalog List</option>
+          <option value="/api/v1/search?q={q}&page=1&source={source}">3. Dual-Site Search</option>
+          <option value="/api/v1/suggest?q={q}&source={source}">4. Live Suggest</option>
+          <option value="/api/v1/updates-24h?source={source}">5. Last 24h Uploads</option>
+          <option value="/api/v1/details?title={q}">6. Details by Title</option>
+          <option value="/api/v1/stream?title={q}&se={se}&ep={ep}">7. Direct Stream by Title</option>
+          <option value="/api/v1/trending?page=1&perPage=20">8. Trending Now</option>
+          <option value="/api/v1/ranking?id=872031290915189720&page=1">9. Top Rankings</option>
+          <option value="/api/v1/hot-search">10. Hot Search Keywords</option>
+          <option value="/api/v1/filter?channelId=1&genre=Action&year=2025&page=1">11. Advanced Filter</option>
+          <option value="/api/v1/filter-options">12. Filter Options</option>
+          <option value="/api/v1/platform?platform=Netflix&page=1">13. Platform Hub (Netflix)</option>
+          <option value="/api/v1/upcoming?page=1">14. Upcoming / Coming Soon</option>
+          <option value="/api/v1/sports/matches">15. Live Sports Matches</option>
+          <option value="/api/v1/sports/leagues">16. Sports Leagues</option>
+          <option value="/api/v1/bottom-tabs">17. Bottom Tabs</option>
+          <option value="/api/v1/app-info">18. App Info</option>
+          <option value="/api/v1/status">19. Key Status &amp; Docs</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="btn-row" style="margin-bottom: 12px;">
+      <button data-ep="/api/v1/home?source={source}">Home (2 Sites)</button>
+      <button data-ep="/api/v1/search?q={q}&page=1&source={source}">Search</button>
+      <button data-ep="/api/v1/details?title={q}" class="blue">Details (by Title)</button>
+      <button data-ep="/api/v1/stream?title={q}&se={se}&ep={ep}" class="blue">Stream (by Title)</button>
+      <button data-ep="/api/v1/updates-24h?source={source}" class="sec">24h Uploads</button>
+      <button data-ep="/api/v1/catalog?category=/language/bangla&page=1&source={source}" class="sec">Bangla Catalog</button>
+      <button data-ep="/api/v1/trending?page=1&perPage=20" class="sec">Trending</button>
+      <button data-ep="/api/v1/sports/matches" class="sec">Live Sports</button>
+      <button id="runSelectedBtn" class="sec">Run Selected</button>
+    </div>
+
+    <label for="customPathInput">Request Path (Editable)</label>
+    <div class="url-bar">
+      <input id="customPathInput" type="text" class="mono" value="/api/v1/home?source=all" />
+      <button id="sendCustomBtn">Send Request</button>
+      <button id="copyUrlBtn" class="sec">Copy Full URL</button>
+      <button id="copyFetchBtn" class="sec">Copy JS Code</button>
+    </div>
+    <div id="copyFeedback" class="hint"></div>
+  </div>
+
+  <!-- 3. Live Video Stream Preview (auto-appears when /stream returns MP4 sources) -->
+  <div id="playerCard" class="card hidden">
+    <div class="card-title">
+      <span>Live Stream Preview</span>
+      <div class="btn-row" id="qualityBtns"></div>
+    </div>
+    <div class="video-box">
+      <video id="previewVideo" controls playsinline></video>
+    </div>
+    <div class="hint" id="playerHint"></div>
+  </div>
+
+  <!-- 4. Live JSON Response -->
+  <div class="card">
+    <div class="card-title">
+      <span>3. Live JSON Response</span>
+      <div class="btn-row" style="align-items:center;">
+        <span id="respMeta" class="sub"></span>
+        <button id="copyJsonBtn" class="sec">Copy JSON</button>
+      </div>
+    </div>
+    <pre id="jsonOut" class="mono">Paste your API key above and tap any endpoint button to see live MovieBox + MovieLinkBD JSON output.</pre>
+  </div>
+</div>
+
+<script>
+(function() {
+  const $ = (id) => document.getElementById(id);
+  const origin = window.location.origin;
+  $('originBadge').textContent = origin;
+
+  // Auto-fill key if passed via ?apiKey= or ?api_key= (held in memory/input only, never localStorage)
+  const params = new URLSearchParams(window.location.search);
+  const urlKey = (params.get('apiKey') || params.get('api_key') || '').trim();
+  if (urlKey) {
+    $('apiKeyInput').value = urlKey;
+  }
+
+  let lastJsonText = '';
+
+  function buildPath(template) {
+    const src = encodeURIComponent($('sourceSelect').value || 'all');
+    const q = encodeURIComponent(($('queryInput').value || 'Squid Game').trim());
+    const se = encodeURIComponent($('seasonInput').value || '0');
+    const ep = encodeURIComponent($('episodeInput').value || '0');
+    return template
+      .replace(/\\{source\\}/g, src)
+      .replace(/\\{q\\}/g, q)
+      .replace(/\\{se\\}/g, se)
+      .replace(/\\{ep\\}/g, ep);
+  }
+
+  function showCopyMsg(msg) {
+    $('copyFeedback').textContent = msg;
+    setTimeout(() => {
+      if ($('copyFeedback').textContent === msg) $('copyFeedback').textContent = '';
+    }, 2500);
+  }
+
+  function renderPlayerIfAvailable(data) {
+    const card = $('playerCard');
+    const video = $('previewVideo');
+    const qBox = $('qualityBtns');
+    qBox.textContent = '';
+
+    const rawSources = Array.isArray(data && data.sources)
+      ? data.sources
+      : (data && data.detail && Array.isArray(data.detail.episodes) && data.detail.episodes[0] && Array.isArray(data.detail.episodes[0].sources))
+        ? data.detail.episodes[0].sources
+        : [];
+
+    const playable = rawSources.filter((s) => s && s.type !== 'embed' && (s.proxyUrl || s.url));
+    if (playable.length === 0) {
+      card.classList.add('hidden');
+      video.removeAttribute('src');
+      return;
+    }
+
+    card.classList.remove('hidden');
+    const loadSource = (srcObj) => {
+      const target = srcObj.proxyUrl || srcObj.url || '';
+      if (!/^https?:\\/\\//i.test(target)) return;
+      video.src = target;
+      $('playerHint').textContent =
+        'Playing: ' + (srcObj.qualityLabel || srcObj.name || 'Direct Stream') +
+        ' · Direct APK URL: ' + (srcObj.url || '').slice(0, 90);
+    };
+
+    playable.slice(0, 5).forEach((srcObj, idx) => {
+      const btn = document.createElement('button');
+      btn.className = idx === 0 ? '' : 'sec';
+      btn.textContent = (srcObj.quality ? srcObj.quality + 'p' : 'HD') + (idx === 0 ? ' (Play)' : '');
+      btn.addEventListener('click', () => loadSource(srcObj));
+      qBox.appendChild(btn);
+    });
+
+    loadSource(playable[0]);
+  }
+
+  async function executeRequest(pathStr) {
+    const key = ($('apiKeyInput').value || '').trim();
+    const cleanPath = pathStr.startsWith('/') ? pathStr : '/' + pathStr;
+    $('customPathInput').value = cleanPath;
+
+    if (!key) {
+      $('jsonOut').textContent = 'Please paste your API key in Step 1 first.';
+      $('respMeta').textContent = 'Missing API key';
+      return;
+    }
+
+    $('jsonOut').textContent = 'Loading ' + cleanPath + ' ...';
+    $('respMeta').textContent = 'Fetching...';
+    const t0 = performance.now();
+
+    try {
+      const res = await fetch(cleanPath, {
+        headers: { 'x-api-key': key },
+      });
+      const elapsed = Math.round(performance.now() - t0);
+      const quotaLeft = res.headers.get('x-quota-remaining');
+      const planHdr = res.headers.get('x-plan');
+      const text = await res.text();
+
+      let parsed = null;
+      try {
+        parsed = JSON.parse(text);
+        lastJsonText = JSON.stringify(parsed, null, 2);
+      } catch {
+        lastJsonText = text;
+      }
+
+      $('jsonOut').textContent = lastJsonText;
+      const metaParts = ['HTTP ' + res.status, elapsed + ' ms'];
+      if (planHdr) metaParts.push('Plan: ' + planHdr);
+      if (quotaLeft !== null) metaParts.push('Quota left today: ' + quotaLeft);
+      $('respMeta').textContent = metaParts.join(' · ');
+
+      if (parsed && parsed.ok) {
+        renderPlayerIfAvailable(parsed);
+      } else {
+        $('playerCard').classList.add('hidden');
+      }
+
+      if (cleanPath.startsWith('/api/v1/status') && parsed) {
+        updateKeyStatusBar(res.ok, parsed, quotaLeft);
+      }
+    } catch (err) {
+      $('respMeta').textContent = 'Network Error';
+      $('jsonOut').textContent = String(err && err.message ? err.message : err);
+    }
+  }
+
+  function updateKeyStatusBar(ok, data, quotaLeft) {
+    const bar = $('keyStatusBar');
+    bar.classList.remove('hidden');
+    bar.textContent = '';
+
+    const badge = document.createElement('span');
+    badge.className = ok && data && data.ok ? 'badge' : 'badge err';
+    badge.textContent = ok && data && data.ok ? 'ACTIVE KEY' : 'INVALID / EXPIRED';
+    bar.appendChild(badge);
+
+    const info = document.createElement('span');
+    if (ok && data && data.clientPlan) {
+      const cp = data.clientPlan;
+      const exp = cp.expiresAt ? new Date(cp.expiresAt).toISOString().slice(0, 10) : 'Lifetime';
+      info.textContent =
+        'Client: ' + cp.label +
+        ' · Plan: ' + cp.plan +
+        ' · Expires: ' + exp +
+        ' · Daily Limit: ' + Number(cp.dailyLimit || 0).toLocaleString() +
+        (quotaLeft !== null ? ' (Remaining: ' + quotaLeft + ')' : '');
+    } else {
+      info.textContent = (data && data.error) || 'Could not verify API key.';
+    }
+    bar.appendChild(info);
+  }
+
+  $('checkKeyBtn').addEventListener('click', () => executeRequest('/api/v1/status'));
+  $('sendCustomBtn').addEventListener('click', () => executeRequest($('customPathInput').value));
+  $('runSelectedBtn').addEventListener('click', () => {
+    executeRequest(buildPath($('endpointSelect').value));
+  });
+  $('endpointSelect').addEventListener('change', () => {
+    $('customPathInput').value = buildPath($('endpointSelect').value);
+  });
+
+  document.querySelectorAll('button[data-ep]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tpl = btn.getAttribute('data-ep') || '/api/v1/home?source=all';
+      executeRequest(buildPath(tpl));
+    });
+  });
+
+  $('copyUrlBtn').addEventListener('click', async () => {
+    const key = ($('apiKeyInput').value || 'YOUR_API_KEY').trim();
+    const p = $('customPathInput').value.trim();
+    const sep = p.includes('?') ? '&' : '?';
+    const full = origin + (p.startsWith('/') ? p : '/' + p) + sep + 'apiKey=' + encodeURIComponent(key);
+    try {
+      await navigator.clipboard.writeText(full);
+      showCopyMsg('Copied full browser-ready URL!');
+    } catch {
+      showCopyMsg(full);
+    }
+  });
+
+  $('copyFetchBtn').addEventListener('click', async () => {
+    const key = ($('apiKeyInput').value || 'YOUR_API_KEY').trim();
+    const p = $('customPathInput').value.trim();
+    const code =
+      'const res = await fetch("' + origin + (p.startsWith('/') ? p : '/' + p) + '", {\\n' +
+      '  headers: { "x-api-key": "' + key + '" }\\n' +
+      '});\\nconst data = await res.json();\\nconsole.log(data);';
+    try {
+      await navigator.clipboard.writeText(code);
+      showCopyMsg('Copied JavaScript fetch snippet!');
+    } catch {
+      showCopyMsg('Copy failed — select from response panel.');
+    }
+  });
+
+  $('copyJsonBtn').addEventListener('click', async () => {
+    if (!lastJsonText) return;
+    try {
+      await navigator.clipboard.writeText(lastJsonText);
+      showCopyMsg('Copied JSON response!');
+    } catch {
+      showCopyMsg('Could not copy automatically.');
+    }
+  });
+
+  if (urlKey) {
+    executeRequest('/api/v1/status');
+  }
+})();
+</script>
+</body>
+</html>`;
+}

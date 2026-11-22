@@ -158,19 +158,20 @@ export function renderAdminPortalHtml(): string {
     const origin = window.location.origin;
     const k = sampleKey || 'YOUR_CLIENT_API_KEY';
     $('snippetBox').textContent =
-      '=== BASE URL & AUTH ===\\n' +
-      'Base URL: ' + origin + '\\n' +
-      'Header:   x-api-key: ' + k + '\\n' +
-      'Or Query: ?api_key=' + k + '\\n' +
-      'Browser Test: ' + origin + '/api/v1/home?source=all&api_key=' + k + '\\n\\n' +
+      '=== BASE URL, TESTER & AUTH ===\\n' +
+      'Base URL:      ' + origin + '\\n' +
+      'Tester Portal: ' + origin + '/tester\\n' +
+      'Header:        x-api-key: ' + k + '\\n' +
+      'Or Query:      ?apiKey=' + k + '  (or ?api_key=' + k + ')\\n' +
+      'Browser Test:  ' + origin + '/api/v1/home?source=all&apiKey=' + k + '\\n\\n' +
       '=== ALL 23 LIVE ENDPOINTS (MovieBox + MovieLinkBD) ===\\n' +
       '1.  GET ' + origin + '/api/v1/home?source=all\\n' +
       '2.  GET ' + origin + '/api/v1/catalog?category=/&page=1&source=all\\n' +
       '3.  GET ' + origin + '/api/v1/search?q=Inception&page=1&source=all\\n' +
       '4.  GET ' + origin + '/api/v1/suggest?q=aven&source=all\\n' +
       '5.  GET ' + origin + '/api/v1/updates-24h?source=all\\n' +
-      '6.  GET ' + origin + '/api/v1/details?id={subjectId}&slug={detailPath}\\n' +
-      '7.  GET ' + origin + '/api/v1/stream?subjectId={id}&detailPath={slug}&se=1&ep=1\\n' +
+      '6.  GET ' + origin + '/api/v1/details?title=Squid+Game  (or ?id={id}&slug={slug} / ?path=/movie/...)\\n' +
+      '7.  GET ' + origin + '/api/v1/stream?title=Squid+Game&se=1&ep=1  (or ?subjectId={id}&detailPath={slug})\\n' +
       '8.  GET ' + origin + '/api/v1/captions?subjectId={id}&streamId={streamId}\\n' +
       '9.  GET ' + origin + '/api/v1/related?subjectId={id}&page=1\\n' +
       '10. GET ' + origin + '/api/v1/comments?subjectId={id}&page=0\\n' +
