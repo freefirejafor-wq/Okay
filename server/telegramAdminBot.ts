@@ -363,7 +363,7 @@ export function attachTelegramAdminBot(
       ],
       [
         {
-          text: '📡 All 24 API Endpoints',
+          text: '📡 All 25 API Endpoints',
           callback_data: 'ep:cat:core',
           style: 'primary',
         },
@@ -475,8 +475,9 @@ export function attachTelegramAdminBot(
         '1️⃣7️⃣ <b>OTT Platform Hub (Chorki / Hoichoi / Netflix / Prime / Zee5)</b>',
         `<code>${base}/api/v1/platform?platform=chorki&amp;source=all&amp;page=1</code>`,
         '',
-        '1️⃣8️⃣ <b>Coming Soon / Upcoming</b>',
+        '1️⃣8️⃣ <b>Coming Soon / Upcoming &amp; Movie Reels Feed (MP4 + ShortTV)</b>',
         `<code>${base}/api/v1/upcoming?page=1&amp;lang=en</code>`,
+        `<code>${base}/api/v1/reels?type=all&amp;page=1&amp;perPage=20</code>`,
       ].join('\n');
     } else if (cat === 'sports') {
       body = [
@@ -587,9 +588,10 @@ export function attachTelegramAdminBot(
       '⚡ <b>Instant Test Link (Open in Browser):</b>',
       `<code>${base}/api/v1/home?source=all&amp;apiKey=${keyEsc}</code>`,
       '',
-      '📡 <b>All 24 Live Endpoints (MovieBox + MovieLinkBD):</b>',
-      '<b>• Core &amp; Categories:</b>',
+      '📡 <b>All 25 Live Endpoints (MovieBox + MovieLinkBD):</b>',
+      '<b>• Core, Reels &amp; Categories:</b>',
       '  <code>/api/v1/home?source=all&amp;lang=en</code>',
+      '  <code>/api/v1/reels?type=all&amp;page=1</code> <i>(Direct HD MP4 Trailer Reels + ShortTV Vertical Drama)</i>',
       '  <code>/api/v1/categories</code> <i>(All 17 OTTs, 14 Collections, 26 Languages, 23 Genres, 18+, WWE)</i>',
       '  <code>/api/v1/catalog?category=/ott/chorki|/adult18plus|/web/midnight&amp;page=1&amp;source=all</code>',
       '  <code>/api/v1/search?q=Inception&amp;page=1&amp;source=all</code>',
@@ -733,7 +735,7 @@ export function attachTelegramAdminBot(
       inline_keyboard: [
         [
           {
-            text: '📤 Send Client Pack (All 24 Endpoints)',
+            text: '📤 Send Client Pack (All 25 Endpoints)',
             callback_data: `key:pack:${record.id}`,
             style: 'success',
           },
@@ -1013,7 +1015,7 @@ export function attachTelegramAdminBot(
       '📖 <b>Quick Slash Commands</b>',
       '━━━━━━━━━━━━━━━━━━━━━━',
       '• <code>/start</code> — Open Button Control Panel',
-      '• <code>/endpoints</code> — All 24 API Endpoints + Code',
+      '• <code>/endpoints</code> — All 25 API Endpoints + Code',
       '• <code>/newkey Name 1m [domain_or_pkg]</code>',
       '  Plans: <code>trial3d</code> <code>trial7d</code> <code>1m</code> <code>2m</code> <code>6m</code> <code>1y</code> <code>lifetime</code>',
       '• <code>/renew &lt;id&gt; &lt;plan&gt;</code> — Extend plan',
@@ -1632,7 +1634,7 @@ export function attachTelegramAdminBot(
       {
         commands: [
           { command: 'start', description: '🎬 Open Button Control Panel' },
-          { command: 'endpoints', description: '📡 All 24 API Endpoints & Docs' },
+          { command: 'endpoints', description: '📡 All 25 API Endpoints & Docs' },
           { command: 'newkey', description: '➕ Create New API Key' },
           { command: 'keys', description: '🔑 Manage All API Keys' },
           { command: 'stats', description: '📊 Server & Quota Stats' },

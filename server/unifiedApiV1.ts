@@ -935,6 +935,7 @@ export function mountUnifiedApiV1AndAdmin(
         'GET /api/v1/comments?subjectId=<id>&page=0&perPage=20',
         'GET /api/v1/staff?staffId=<id>&page=1&perPage=24',
         'GET /api/v1/upcoming?page=1&perPage=24&lang=en',
+        'GET /api/v1/reels?type=all|trailers|shorttv&page=1&perPage=20&lang=en (Playable HD MP4 Movie Trailer Reels + Vertical ShortTV Drama Feed)',
         'GET /api/v1/bottom-tabs',
         'GET /api/v1/sports/matches',
         'GET /api/v1/sports/leagues',
@@ -1926,6 +1927,203 @@ export function mountUnifiedApiV1AndAdmin(
       });
     } catch (err) {
       res.status(500).json({ ok: false, error: (err as Error)?.message || '24h updates fetch failed' });
+    }
+  });
+
+  // 22. MOVIE REELS & SHORTTV VERTICAL FEED (#25 — Direct Playable HD MP4 Trailer Reels + ShortTV Vertical Dramas)
+  app.get('/api/v1/reels', async (req: Request, res: Response) => {
+    const type = String(req.query.type || 'all').trim().toLowerCase();
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const perPage = Math.max(1, Math.min(30, parseInt(String(req.query.perPage || '20'), 10) || 20));
+    const lang = resolveRequestLang(req);
+    const wantTrailers = type !== 'shorttv';
+    const wantShortTv = type !== 'trailers';
+
+    interface ReelFeedItem {
+      id: string;
+      subjectId: string;
+      detailPath: string;
+      source: 'moviebox';
+      reelType: 'trailer' | 'shorttv';
+      title: string;
+      description: string;
+      poster: string;
+      thumbnail: string;
+      rating: string;
+      year: string;
+      genres: string[];
+      typeBadge: string;
+      videoUrl: string | null;
+      durationSec: number;
+      width: number;
+      height: number;
+      detailsEndpoint: string;
+      streamEndpoint: string;
+    }
+
+    const toReelItem = (raw: unknown, reelType: 'trailer' | 'shorttv'): ReelFeedItem | null => {
+      if (!raw || typeof raw !== 'object') return null;
+      const s = raw as Record<string, unknown>;
+      const subjectId = String(s.subjectId || '').trim();
+      const title = String(s.title || '').trim();
+      if (!subjectId || !title) return null;
+
+      const detailPath = String(s.detailPath || 'movie').trim();
+      const coverObj = (s.cover && typeof s.cover === 'object' ? s.cover : {}) as Record<string, unknown>;
+      const stillsObj = (s.stills && typeof s.stills === 'object' ? s.stills : {}) as Record<string, unknown>;
+      const trailerObj = (s.trailer && typeof s.trailer === 'object' ? s.trailer : {}) as Record<string, unknown>;
+      const vidObj = (trailerObj.videoAddress && typeof trailerObj.videoAddress === 'object'
+        ? trailerObj.videoAddress
+        : {}) as Record<string, unknown>;
+      const trailerCoverObj = (trailerObj.cover && typeof trailerObj.cover === 'object'
+        ? trailerObj.cover
+        : {}) as Record<string, unknown>;
+
+      const videoUrlRaw = String(vidObj.url || '').trim();
+      const videoUrl = /^https?:\/\//i.test(videoUrlRaw) ? videoUrlRaw : null;
+      if (reelType === 'trailer' && !videoUrl) return null;
+
+      const subjectType = Number(s.subjectType || 1);
+      const isSeries = subjectType === 2 || subjectType === 7;
+      const se = isSeries ? 1 : 0;
+      const ep = isSeries ? 1 : 0;
+      const releaseDate = String(s.releaseDate || '').trim();
+      const yearMatch = releaseDate.match(/\b(19|20)\d{2}\b/);
+      const genreStr = String(s.genre || '').trim();
+      const genres = genreStr ? genreStr.split(',').map((g) => g.trim()).filter(Boolean) : [];
+      const poster = String(coverObj.url || '').trim();
+      const thumbnail = String(trailerCoverObj.url || stillsObj.url || poster).trim();
+
+      return {
+        id: subjectId,
+        subjectId,
+        detailPath,
+        source: 'moviebox',
+        reelType,
+        title,
+        description: String(s.description || '').trim(),
+        poster,
+        thumbnail,
+        rating: String(s.imdbRatingValue || '').trim(),
+        year: yearMatch ? yearMatch[0] : '',
+        genres,
+        typeBadge: reelType === 'shorttv' ? 'SHORTTV' : isSeries ? 'SERIES' : 'MOVIE',
+        videoUrl,
+        durationSec: Number(vidObj.duration || s.duration || 0) || 0,
+        width: Number(vidObj.width || coverObj.width || 0) || 0,
+        height: Number(vidObj.height || coverObj.height || 0) || 0,
+        detailsEndpoint: `/api/v1/details?id=${encodeURIComponent(subjectId)}&slug=${encodeURIComponent(detailPath)}`,
+        streamEndpoint: `/api/v1/stream?subjectId=${encodeURIComponent(subjectId)}&detailPath=${encodeURIComponent(detailPath)}&se=${se}&ep=${ep}`,
+      };
+    };
+
+    try {
+      const [trendRes, movieFilterRes, seriesFilterRes, shortTvRes] = await Promise.all([
+        wantTrailers
+          ? callMovieBoxUpstream(`/wefeed-h5api-bff/subject/trending?page=${page}&perPage=${Math.max(24, perPage)}`, {
+              lang,
+              cacheKey: `mb:reels:trend:${page}:${perPage}`,
+              cacheTtlMs: 5 * 60_000,
+            })
+          : Promise.resolve(null),
+        wantTrailers
+          ? callMovieBoxUpstream('/wefeed-h5api-bff/subject/filter', {
+              method: 'POST',
+              body: { page, perPage: 24, channelId: 1, sort: 'Hottest' },
+              lang,
+              cacheKey: `mb:reels:mv:${page}`,
+              cacheTtlMs: 5 * 60_000,
+            })
+          : Promise.resolve(null),
+        wantTrailers
+          ? callMovieBoxUpstream('/wefeed-h5api-bff/subject/filter', {
+              method: 'POST',
+              body: { page, perPage: 24, channelId: 2, sort: 'Hottest' },
+              lang,
+              cacheKey: `mb:reels:tv:${page}`,
+              cacheTtlMs: 5 * 60_000,
+            })
+          : Promise.resolve(null),
+        wantShortTv
+          ? callMovieBoxUpstream('/wefeed-h5api-bff/subject/filter', {
+              method: 'POST',
+              body: { page, perPage, channelId: 7, sort: 'Hottest' },
+              lang,
+              cacheKey: `mb:reels:shorttv:${page}:${perPage}`,
+              cacheTtlMs: 5 * 60_000,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const seenTrailerIds = new Set<string>();
+      const trailerReels: ReelFeedItem[] = [];
+      if (wantTrailers) {
+        const trendData = (trendRes?.data || {}) as { subjectList?: unknown[] };
+        const mvData = (movieFilterRes?.data || {}) as { items?: unknown[] };
+        const tvData = (seriesFilterRes?.data || {}) as { items?: unknown[] };
+        const combinedRaw = [
+          ...(Array.isArray(trendData.subjectList) ? trendData.subjectList : []),
+          ...(Array.isArray(mvData.items) ? mvData.items : []),
+          ...(Array.isArray(tvData.items) ? tvData.items : []),
+        ];
+        for (const raw of combinedRaw) {
+          const mapped = toReelItem(raw, 'trailer');
+          if (!mapped || seenTrailerIds.has(mapped.subjectId)) continue;
+          seenTrailerIds.add(mapped.subjectId);
+          trailerReels.push(mapped);
+          if (trailerReels.length >= perPage) break;
+        }
+      }
+
+      const seenShortIds = new Set<string>();
+      const shortTvReels: ReelFeedItem[] = [];
+      if (wantShortTv) {
+        const stData = (shortTvRes?.data || {}) as { items?: unknown[] };
+        const rawShorts = Array.isArray(stData.items) ? stData.items : [];
+        for (const raw of rawShorts) {
+          const mapped = toReelItem(raw, 'shorttv');
+          if (!mapped || seenShortIds.has(mapped.subjectId)) continue;
+          seenShortIds.add(mapped.subjectId);
+          shortTvReels.push(mapped);
+          if (shortTvReels.length >= perPage) break;
+        }
+      }
+
+      const primaryItems =
+        type === 'shorttv'
+          ? shortTvReels
+          : type === 'trailers'
+            ? trailerReels
+            : trailerReels.length > 0
+              ? trailerReels
+              : shortTvReels;
+
+      res.json({
+        ok: true,
+        source: 'moviebox',
+        type,
+        page,
+        perPage,
+        lang,
+        total: primaryItems.length,
+        items: primaryItems,
+        trailers: wantTrailers
+          ? {
+              total: trailerReels.length,
+              directPlayableMp4: true,
+              items: trailerReels,
+            }
+          : null,
+        shorttv: wantShortTv
+          ? {
+              total: shortTvReels.length,
+              note: 'Call item.streamEndpoint on active swipe card to fetch direct HD MP4 stream.',
+              items: shortTvReels,
+            }
+          : null,
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: (err as Error)?.message || 'Reels feed fetch failed' });
     }
   });
 

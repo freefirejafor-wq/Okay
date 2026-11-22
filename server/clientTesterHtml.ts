@@ -102,7 +102,7 @@ export function renderClientTesterHtml(): string {
       <div class="logo">CP</div>
       <div>
         <h1>CinePulse Unified API — Live Client Tester</h1>
-        <div class="sub">MovieBox + MovieLinkBD Dual-Source API · 24 Endpoints · Website &amp; Android APK Ready</div>
+        <div class="sub">MovieBox + MovieLinkBD Dual-Source API · 25 Endpoints · Website &amp; Android APK Ready</div>
       </div>
     </div>
     <span class="badge blue" id="originBadge"></span>
@@ -124,7 +124,7 @@ export function renderClientTesterHtml(): string {
   <!-- 2. Parameters & Quick Endpoint Actions -->
   <div class="card">
     <div class="card-title">
-      <span>2. Live Endpoint Explorer (24 Endpoints)</span>
+      <span>2. Live Endpoint Explorer (25 Endpoints)</span>
       <span class="sub">Click any button to fetch live JSON immediately</span>
     </div>
     <div class="grid" style="margin-bottom: 12px;">
@@ -162,38 +162,40 @@ export function renderClientTesterHtml(): string {
         <input id="episodeInput" type="number" min="0" value="1" />
       </div>
       <div>
-        <label for="endpointSelect">All 24 Endpoints</label>
+        <label for="endpointSelect">All 25 Endpoints</label>
         <select id="endpointSelect">
           <option value="/api/v1/home?source={source}&lang={lang}">1. Home (Both Sites)</option>
-          <option value="/api/v1/categories">2. Categories, 17 OTTs &amp; Collections</option>
-          <option value="/api/v1/catalog?category=/&page=1&source={source}">3. Catalog List</option>
-          <option value="/api/v1/catalog?category=/ott/chorki&page=1&source=movielinkbd">3b. OTT: Chorki (MovieLinkBD)</option>
-          <option value="/api/v1/catalog?category=/adult18plus&page=1&source=movielinkbd">3c. 18+ Adult (MovieLinkBD)</option>
-          <option value="/api/v1/catalog?category=/collection/mcu-marvel-cinematic-universe&source=movielinkbd">3d. Collection: Marvel MCU</option>
-          <option value="/api/v1/catalog?category=/web/midnight&page=1&source=moviebox">3e. Midnight / Short Drama</option>
-          <option value="/api/v1/search?q={q}&page=1&source={source}&lang={lang}">4. Dual-Site Search</option>
-          <option value="/api/v1/suggest?q={q}&source={source}&lang={lang}">5. Live Suggest</option>
-          <option value="/api/v1/updates-24h?source={source}">6. Last 24h Uploads</option>
-          <option value="/api/v1/details?title={q}">7. Details by Title</option>
-          <option value="/api/v1/stream?title={q}&se={se}&ep={ep}">8. Direct Stream by Title</option>
-          <option value="/api/v1/trending?page=1&perPage=20&lang={lang}">9. Trending Now</option>
-          <option value="/api/v1/ranking?list=top&source={source}&page=1&lang={lang}">10. Top Rankings (Both Sites)</option>
-          <option value="/api/v1/hot-search?lang={lang}">11. Hot Search Keywords</option>
-          <option value="/api/v1/filter?source={source}&channelId=1&cat=movies&genre=action&year=2025&page=1&lang={lang}">12. Dual-Site Filter</option>
-          <option value="/api/v1/filter-options?lang={lang}">13. Filter Options (Both Sites)</option>
-          <option value="/api/v1/platform?platform=chorki&source=all&page=1">14. OTT Platform Hub (Chorki/Netflix)</option>
-          <option value="/api/v1/upcoming?page=1&lang={lang}">15. Upcoming / Coming Soon</option>
-          <option value="/api/v1/sports/matches">16. Live Sports Matches</option>
-          <option value="/api/v1/sports/leagues">17. Sports Leagues</option>
-          <option value="/api/v1/bottom-tabs">18. Bottom Tabs</option>
-          <option value="/api/v1/app-info">19. App Info</option>
-          <option value="/api/v1/status">20. Key Status &amp; Docs</option>
+          <option value="/api/v1/reels?type=all&page=1&perPage=15&lang={lang}">2. Movie Reels &amp; ShortTV Feed</option>
+          <option value="/api/v1/categories">3. Categories, 17 OTTs &amp; Collections</option>
+          <option value="/api/v1/catalog?category=/&page=1&source={source}">4. Catalog List</option>
+          <option value="/api/v1/catalog?category=/ott/chorki&page=1&source=movielinkbd">4b. OTT: Chorki (MovieLinkBD)</option>
+          <option value="/api/v1/catalog?category=/adult18plus&page=1&source=movielinkbd">4c. 18+ Adult (MovieLinkBD)</option>
+          <option value="/api/v1/catalog?category=/collection/mcu-marvel-cinematic-universe&source=movielinkbd">4d. Collection: Marvel MCU</option>
+          <option value="/api/v1/catalog?category=/web/midnight&page=1&source=moviebox">4e. Midnight / Short Drama</option>
+          <option value="/api/v1/search?q={q}&page=1&source={source}&lang={lang}">5. Dual-Site Search</option>
+          <option value="/api/v1/suggest?q={q}&source={source}&lang={lang}">6. Live Suggest</option>
+          <option value="/api/v1/updates-24h?source={source}">7. Last 24h Uploads</option>
+          <option value="/api/v1/details?title={q}">8. Details by Title</option>
+          <option value="/api/v1/stream?title={q}&se={se}&ep={ep}">9. Direct Stream by Title</option>
+          <option value="/api/v1/trending?page=1&perPage=20&lang={lang}">10. Trending Now</option>
+          <option value="/api/v1/ranking?list=top&source={source}&page=1&lang={lang}">11. Top Rankings (Both Sites)</option>
+          <option value="/api/v1/hot-search?lang={lang}">12. Hot Search Keywords</option>
+          <option value="/api/v1/filter?source={source}&channelId=1&cat=movies&genre=action&year=2025&page=1&lang={lang}">13. Dual-Site Filter</option>
+          <option value="/api/v1/filter-options?lang={lang}">14. Filter Options (Both Sites)</option>
+          <option value="/api/v1/platform?platform=chorki&source=all&page=1">15. OTT Platform Hub (Chorki/Netflix)</option>
+          <option value="/api/v1/upcoming?page=1&lang={lang}">16. Upcoming / Coming Soon</option>
+          <option value="/api/v1/sports/matches">17. Live Sports Matches</option>
+          <option value="/api/v1/sports/leagues">18. Sports Leagues</option>
+          <option value="/api/v1/bottom-tabs">19. Bottom Tabs</option>
+          <option value="/api/v1/app-info">20. App Info</option>
+          <option value="/api/v1/status">21. Key Status &amp; Docs</option>
         </select>
       </div>
     </div>
 
     <div class="btn-row" style="margin-bottom: 12px;">
       <button data-ep="/api/v1/home?source={source}&lang={lang}">Home (2 Sites)</button>
+      <button data-ep="/api/v1/reels?type=all&page=1&perPage=15&lang={lang}" class="blue">Reels Feed (MP4)</button>
       <button data-ep="/api/v1/categories" class="sec">All Categories &amp; OTTs</button>
       <button data-ep="/api/v1/search?q={q}&page=1&source={source}&lang={lang}">Search</button>
       <button data-ep="/api/v1/details?title={q}" class="blue">Details (by Title)</button>
@@ -288,7 +290,16 @@ export function renderClientTesterHtml(): string {
       ? data.sources
       : (data && data.detail && Array.isArray(data.detail.episodes) && data.detail.episodes[0] && Array.isArray(data.detail.episodes[0].sources))
         ? data.detail.episodes[0].sources
-        : [];
+        : Array.isArray(data && data.items)
+          ? data.items
+              .filter((it) => it && typeof it.videoUrl === 'string' && /^https?:\/\//i.test(it.videoUrl))
+              .map((it) => ({
+                url: it.videoUrl,
+                name: it.title || 'Reel',
+                qualityLabel: (it.title || 'Reel').slice(0, 18),
+                type: 'mp4',
+              }))
+          : [];
 
     const playable = rawSources.filter((s) => s && s.type !== 'embed' && (s.proxyUrl || s.url));
     if (playable.length === 0) {
@@ -310,7 +321,7 @@ export function renderClientTesterHtml(): string {
     playable.slice(0, 5).forEach((srcObj, idx) => {
       const btn = document.createElement('button');
       btn.className = idx === 0 ? '' : 'sec';
-      btn.textContent = (srcObj.quality ? srcObj.quality + 'p' : 'HD') + (idx === 0 ? ' (Play)' : '');
+      btn.textContent = (srcObj.quality ? srcObj.quality + 'p' : srcObj.qualityLabel || 'HD') + (idx === 0 ? ' (Play)' : '');
       btn.addEventListener('click', () => loadSource(srcObj));
       qBox.appendChild(btn);
     });
