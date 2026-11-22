@@ -1,0 +1,6 @@
+{
+  "name": "CinePulse",
+  "description": "High-definition cinema streaming, curated film discovery, series tracker, and live episode alerts on CinePulse.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

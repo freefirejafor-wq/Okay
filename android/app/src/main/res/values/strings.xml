@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CinePulse</string>
+    <string name="app_tagline">Box of Movies and TV shows</string>
+    <string name="search_hint">মুভি বা সিরিজ খুঁজুন...</string>
+    <string name="offline_banner">Offline Mode — ক্যাশ করা মুভি তালিকা এবং আপনার ওয়াচলিস্ট দেখানো হচ্ছে</string>
+</resources>

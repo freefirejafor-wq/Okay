@@ -1,0 +1,4 @@
+-keep class com.cinepulse.app.model.** { *; }
+-keepclassmembers class com.cinepulse.app.model.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
