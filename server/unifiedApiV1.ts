@@ -3,6 +3,7 @@ import type { Express, NextFunction, Request, Response } from 'express';
 import { SUBSCRIPTION_PLANS, type SubscriptionPlan, type ZeroBloatApiKeyStore } from './apiKeyStore.ts';
 import { renderAdminPortalHtml } from './adminDashboardHtml.ts';
 import { renderClientTesterHtml } from './clientTesterHtml.ts';
+import { buildCloudflareEdgeUrl, isCloudflareEdgeEnabled } from './cloudflareEdge.ts';
 import type { MovieCardItem, MovieDetailData, StreamSource, DirectDownloadButton } from '../src/types/cinema.ts';
 
 export const MB_PRIMARY_API = 'https://h5-api.aoneroom.com';
@@ -587,10 +588,15 @@ export function mountUnifiedApiV1AndAdmin(
     };
 
     const buildProxyFromDirect = (directHttpUrl: string): string | undefined => {
-      if (!apiOrigin || !bridge.encodeGatewayUrl) return undefined;
       if (!/^https?:\/\//i.test(directHttpUrl)) return undefined;
       if (isMlbdHtmlDownloadPageUrl(directHttpUrl)) return undefined;
       const isHls = /\.m3u8(\?|$)/i.test(directHttpUrl);
+      // Offload non-HLS direct video proxy traffic 100% to Cloudflare Worker when configured (0 bytes on Render!)
+      if (!isHls && isCloudflareEdgeEnabled()) {
+        const cfUrl = buildCloudflareEdgeUrl(directHttpUrl, { kind: 'stream' });
+        if (cfUrl) return cfUrl;
+      }
+      if (!apiOrigin || !bridge.encodeGatewayUrl) return undefined;
       const endpoint = isHls ? '/api/mb-stream' : '/api/mb-stream.mp4';
       const tok = bridge.encodeGatewayUrl(directHttpUrl);
       return appendKey(`${apiOrigin}${endpoint}?t=${encodeURIComponent(tok)}`);
@@ -1461,12 +1467,15 @@ export function mountUnifiedApiV1AndAdmin(
     ).apiKeyRecord;
     res.json({
       ok: true,
-      version: 'v2.3.0-direct-media-cors-206',
+      version: 'v2.4.0-cloudflare-edge-offload',
       strictSourceSeparation: true,
       corsEnabled: '*',
       range206ProxySupported: true,
+      cloudflareEdgeOffload: isCloudflareEdgeEnabled(),
       supportedLanguages: Array.from(ALLOWED_MB_LANGS),
-      streamMode: 'direct-with-cors-206-proxy-backup',
+      streamMode: isCloudflareEdgeEnabled()
+        ? 'direct-with-cloudflare-edge-proxy'
+        : 'direct-with-cors-206-proxy-backup',
       upstreamSources: {
         movieBoxPrimary: MB_PRIMARY_API,
         movieBoxWeb: [MB_LATEST_WEB, MB_CLASSIC_WEB, MB_THEMOVIEBOX_WEB],
@@ -1521,6 +1530,13 @@ export function mountUnifiedApiV1AndAdmin(
         'GET /api/v1/updates-24h?source=all|moviebox|movielinkbd',
       ],
     });
+  });
+
+  // 0a. ULTRA-FAST KEY CHECK FOR CLOUDFLARE EDGE WORKER (Cached 60s at Cloudflare Edge)
+  app.get('/api/v1/key-check', (req: Request, res: Response) => {
+    const rec = (req as Request & { apiKeyRecord?: { plan?: string; label?: string } }).apiKeyRecord;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, plan: rec?.plan || 'internal' });
   });
 
   // 0b. COMPLETE CATEGORIES, OTTs, COLLECTIONS, LANGUAGES & GENRES DIRECTORY (Both Sites)
@@ -2822,11 +2838,21 @@ export function mountUnifiedApiV1AndAdmin(
       .map((c) => {
         const directUrl = String(c.url || '').trim();
         if (!directUrl || !/^https?:\/\//i.test(directUrl)) return null;
-        const tok = bridge.encodeGatewayUrl ? bridge.encodeGatewayUrl(directUrl) : '';
-        const proxyUrl = tok && apiOrigin
+        const cfSubProxy = isCloudflareEdgeEnabled()
+          ? buildCloudflareEdgeUrl(directUrl, { kind: 'sub' })
+          : null;
+        const cfVttProxy = isCloudflareEdgeEnabled()
+          ? buildCloudflareEdgeUrl(directUrl, { kind: 'sub', format: 'vtt' })
+          : null;
+        const tok = !cfSubProxy && bridge.encodeGatewayUrl ? bridge.encodeGatewayUrl(directUrl) : '';
+        const proxyUrl = cfSubProxy
+          ? cfSubProxy
+          : tok && apiOrigin
           ? `${apiOrigin}/api/mb-subtitle-srt?t=${encodeURIComponent(tok)}${keySuffix}`
           : directUrl;
-        const vttUrl = tok && apiOrigin
+        const vttUrl = cfVttProxy
+          ? cfVttProxy
+          : tok && apiOrigin
           ? `${apiOrigin}/api/mb-subtitle-srt?t=${encodeURIComponent(tok)}&format=vtt${keySuffix}`
           : directUrl;
         return {

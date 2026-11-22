@@ -24,6 +24,7 @@ import { cloakPayloadDeep, decodeCloakToken } from './src/utils/securityShield.t
 import { ZeroBloatApiKeyStore } from './server/apiKeyStore.ts';
 import { mountUnifiedApiV1AndAdmin } from './server/unifiedApiV1.ts';
 import { attachTelegramAdminBot } from './server/telegramAdminBot.ts';
+import { buildCloudflareEdgeUrl, isCloudflareEdgeEnabled } from './server/cloudflareEdge.ts';
 import type {
   CastMember,
   DirectDownloadButton,
@@ -5969,6 +5970,23 @@ async function startServer() {
           { Referer: 'https://moviebox.ph/', Origin: 'https://moviebox.ph' },
         ];
 
+    // Cloudflare Worker Edge Offload: redirect non-HLS video streams directly to the Cloudflare Edge Worker
+    // so 0 bytes of video bandwidth or RAM pass through Render!
+    if (isCloudflareEdgeEnabled() && !/\.m3u8(\?|$)/i.test(targetUrl)) {
+      const cfUrl = buildCloudflareEdgeUrl(targetUrl, {
+        kind: 'stream',
+        referer: refererCandidates[0]?.Referer,
+        download: isDownload,
+        filename: rawFilename,
+      });
+      if (cfUrl) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-CinePulse-Edge', 'REDIRECT-CF-WORKER');
+        res.redirect(302, cfUrl);
+        return;
+      }
+    }
+
     // Special HLS (.m3u8) Manifest Proxy with automatic segment URL rewriting so Web HLS.js + ExoPlayer work with ZERO CORS/Referer errors!
     if (/\.m3u8(\?|$)/i.test(targetUrl) && !isDownload) {
       try {
@@ -6005,6 +6023,13 @@ async function startServer() {
         const keySuffix = apiKeyParam ? `&api_key=${encodeURIComponent(apiKeyParam)}` : '';
         const rewriteSegUrl = (rawLine: string): string => {
           const abs = new URL(rawLine, resolvedBaseUrl).toString();
+          if (isCloudflareEdgeEnabled() && !/\.m3u8(\?|$)/i.test(abs)) {
+            const cfSeg = buildCloudflareEdgeUrl(abs, {
+              kind: 'stream',
+              referer: refererCandidates[0]?.Referer,
+            });
+            if (cfSeg) return cfSeg;
+          }
           return `${proxyOrigin}/api/mb-stream?t=${encodeGatewayToken(abs)}${keySuffix}`;
         };
         const rewritten = m3u8Text

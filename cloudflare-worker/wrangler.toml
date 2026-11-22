@@ -1,0 +1,9 @@
+name = "cinepulse-edge"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Set your Render server URL here (no trailing slash), or configure in Cloudflare Dashboard -> Settings -> Variables
+ORIGIN_URL = "https://okay-891h.onrender.com"
+
+# Add CF_WORKER_SECRET as an encrypted secret via Cloudflare Dashboard or `npx wrangler secret put CF_WORKER_SECRET`
