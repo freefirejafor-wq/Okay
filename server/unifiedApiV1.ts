@@ -154,6 +154,7 @@ const UA_DESKTOP =
 interface BoundedCacheItem<T> {
   data: T;
   expiresAt: number;
+  staleUntil: number;
 }
 
 class BoundedTtlCache<T> {
@@ -167,23 +168,63 @@ class BoundedTtlCache<T> {
     const hit = this.map.get(key);
     if (!hit) return undefined;
     if (hit.expiresAt <= Date.now()) {
-      this.map.delete(key);
+      if (hit.staleUntil <= Date.now()) this.map.delete(key);
       return undefined;
     }
     return hit.data;
   }
 
-  set(key: string, data: T, ttlMs: number): void {
-    if (this.map.size >= this.maxEntries) {
+  getWithStale(key: string): { data: T; isStale: boolean } | undefined {
+    const hit = this.map.get(key);
+    if (!hit) return undefined;
+    const now = Date.now();
+    if (hit.staleUntil <= now) {
+      this.map.delete(key);
+      return undefined;
+    }
+    return { data: hit.data, isStale: hit.expiresAt <= now };
+  }
+
+  set(key: string, data: T, ttlMs: number, staleGraceMs?: number): void {
+    if (this.map.size >= this.maxEntries && !this.map.has(key)) {
       const oldest = this.map.keys().next().value;
       if (oldest !== undefined) this.map.delete(oldest);
     }
-    this.map.set(key, { data, expiresAt: Date.now() + ttlMs });
+    const now = Date.now();
+    const grace = staleGraceMs ?? Math.max(ttlMs * 3, 15 * 60_000);
+    this.map.set(key, { data, expiresAt: now + ttlMs, staleUntil: now + ttlMs + grace });
   }
 
   size(): number {
     return this.map.size;
   }
+
+  sweepExpired(): void {
+    const now = Date.now();
+    for (const [key, entry] of this.map.entries()) {
+      if (!entry || entry.staleUntil <= now) {
+        this.map.delete(key);
+      }
+    }
+  }
+}
+
+type GeoRegionKey = 'bd' | 'in' | 'global';
+
+const GEO_REGION_PRESETS: Record<GeoRegionKey, { label: string; ip?: string; timezone: string; country?: string }> = {
+  bd: { label: 'bangladesh', ip: '103.106.238.10', timezone: 'Asia/Dhaka', country: 'BD' },
+  in: { label: 'india', ip: '103.21.124.10', timezone: 'Asia/Kolkata', country: 'IN' },
+  global: { label: 'global', timezone: 'UTC' },
+};
+
+function resolveRequestGeoRegion(req: Request): GeoRegionKey {
+  const raw = String(req.query.region || '').trim().toLowerCase();
+  if (String(req.query.raw || '').trim() === '1' || raw === 'global' || raw === 'all' || raw === 'raw') {
+    return 'global';
+  }
+  if (raw === 'in' || raw === 'india') return 'in';
+  // Default to official Bangladesh (Dhaka) MovieBox feed (BD Banner, Cinema, Top Series, Bollywood, South Indian, Bengali Short TV)
+  return 'bd';
 }
 
 export interface UnifiedApiBridge {
@@ -214,6 +255,7 @@ export interface UnifiedApiBridge {
   buildEmbedBackups: (imdbId: string, se: number, ep: number, title: string, lang: string) => StreamSource[];
   normalizeCards: (items: MovieCardItem[]) => MovieCardItem[];
   encodeGatewayUrl?: (rawUrl: string) => string;
+  prewarmStreamUrl?: (rawUrl: string) => void;
   decodeGatewayUrl?: (maybeProxiedUrl: string) => string;
   getTelegramBotStatus?: () => Record<string, unknown>;
   syncTelegramWebhook?: () => Promise<{ ok: boolean; mode: string; detail: string }>;
@@ -231,64 +273,83 @@ export function mountUnifiedApiV1AndAdmin(
   keyStore: ZeroBloatApiKeyStore,
   bridge: UnifiedApiBridge
 ) {
-  const v1Cache = new BoundedTtlCache<unknown>(250);
+  const v1Cache = new BoundedTtlCache<unknown>(100);
+  setInterval(() => {
+    v1Cache.sweepExpired();
+  }, 60_000).unref();
+  const inFlightUpstream = new Map<string, Promise<{ ok: boolean; status: number; host: string; data: unknown }>>();
   let cachedJwtToken = '';
   let cachedJwtCookie = '';
   let jwtExpiresAt = 0;
   let serverClockOffsetSec = 0;
+  let inFlightJwtPromise: Promise<{ token: string; cookie: string }> | null = null;
 
   async function ensureMovieBoxJwt(force = false): Promise<{ token: string; cookie: string }> {
     if (!force && cachedJwtToken && jwtExpiresAt > Date.now()) {
       return { token: cachedJwtToken, cookie: cachedJwtCookie };
     }
-    for (const host of MB_API_HOSTS) {
-      try {
-        const res = await fetch(`${host}/wefeed-h5api-bff/app/get-latest-app-pkgs?appName=moviebox`, {
-          headers: {
-            'User-Agent': UA_DESKTOP,
-            Accept: 'application/json',
-            Referer: `${MB_LATEST_WEB}/`,
-            'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka' }),
-            'X-Vip-Restrict': '0',
-            'X-No-High-Risk-Restrict': '1',
-            'X-Request-Lang': 'en',
-          },
-          signal: AbortSignal.timeout(6000),
-        });
-        const serverDateHdr = res.headers.get('date');
-        if (serverDateHdr) {
-          const parsedMs = Date.parse(serverDateHdr);
-          if (Number.isFinite(parsedMs)) {
-            serverClockOffsetSec = Math.round((parsedMs - Date.now()) / 1000);
-          }
-        }
-        const getSetCookie = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
-        const cookies = typeof getSetCookie === 'function' ? getSetCookie.call(res.headers) : [];
-        const cookieStr = cookies.map((c) => c.split(';')[0]).join('; ');
-        const tokenFromCookie = cookieStr.match(/token=([^;]+)/)?.[1] || '';
-
-        let tokenFromHeader = '';
-        const xUser = res.headers.get('x-user') || res.headers.get('x-user-info') || '';
-        if (xUser) {
-          try {
-            const parsed = JSON.parse(xUser) as { token?: string };
-            tokenFromHeader = parsed.token || '';
-          } catch {
-            // ignore non-json header
-          }
-        }
-        const resolved = tokenFromHeader || tokenFromCookie;
-        if (resolved) {
-          cachedJwtToken = resolved;
-          cachedJwtCookie = cookieStr || `token=${resolved}`;
-          jwtExpiresAt = Date.now() + 90 * 60_000;
-          return { token: cachedJwtToken, cookie: cachedJwtCookie };
-        }
-      } catch {
-        // try next host
-      }
+    if (!force && inFlightJwtPromise) {
+      return inFlightJwtPromise;
     }
-    return { token: cachedJwtToken, cookie: cachedJwtCookie };
+    const task = (async () => {
+      for (const host of MB_API_HOSTS) {
+        try {
+          const res = await fetch(`${host}/wefeed-h5api-bff/app/get-latest-app-pkgs?appName=moviebox`, {
+            headers: {
+              'User-Agent': UA_DESKTOP,
+              Accept: 'application/json',
+              Referer: `${MB_LATEST_WEB}/`,
+              'X-Forwarded-For': GEO_REGION_PRESETS.bd.ip!,
+              'X-Real-IP': GEO_REGION_PRESETS.bd.ip!,
+              'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka', country: 'BD' }),
+              'X-Vip-Restrict': '0',
+              'X-No-High-Risk-Restrict': '1',
+              'X-Request-Lang': 'en',
+            },
+            signal: AbortSignal.timeout(4000),
+          });
+          const serverDateHdr = res.headers.get('date');
+          if (serverDateHdr) {
+            const parsedMs = Date.parse(serverDateHdr);
+            if (Number.isFinite(parsedMs)) {
+              serverClockOffsetSec = Math.round((parsedMs - Date.now()) / 1000);
+            }
+          }
+          const getSetCookie = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+          const cookies = typeof getSetCookie === 'function' ? getSetCookie.call(res.headers) : [];
+          const cookieStr = cookies.map((c) => c.split(';')[0]).join('; ');
+          const tokenFromCookie = cookieStr.match(/token=([^;]+)/)?.[1] || '';
+
+          let tokenFromHeader = '';
+          const xUser = res.headers.get('x-user') || res.headers.get('x-user-info') || '';
+          if (xUser) {
+            try {
+              const parsed = JSON.parse(xUser) as { token?: string };
+              tokenFromHeader = parsed.token || '';
+            } catch {
+              // ignore non-json header
+            }
+          }
+          const resolved = tokenFromHeader || tokenFromCookie;
+          if (resolved) {
+            cachedJwtToken = resolved;
+            cachedJwtCookie = cookieStr || `token=${resolved}`;
+            jwtExpiresAt = Date.now() + 90 * 60_000;
+            return { token: cachedJwtToken, cookie: cachedJwtCookie };
+          }
+        } catch {
+          // try next host
+        }
+      }
+      return { token: cachedJwtToken, cookie: cachedJwtCookie };
+    })();
+
+    inFlightJwtPromise = task;
+    try {
+      return await task;
+    } finally {
+      inFlightJwtPromise = null;
+    }
   }
 
   async function callMovieBoxUpstream(
@@ -302,98 +363,132 @@ export function mountUnifiedApiV1AndAdmin(
       cacheTtlMs?: number;
       cacheKey?: string;
       lang?: string;
+      region?: GeoRegionKey;
     }
   ): Promise<{ ok: boolean; status: number; host: string; data: unknown }> {
     const reqLang = opts?.lang && ALLOWED_MB_LANGS.has(opts.lang) ? opts.lang : 'en';
-    const cacheKey = opts?.cacheKey ? `${opts.cacheKey}:lang=${reqLang}` : undefined;
-    if (cacheKey) {
-      const hit = v1Cache.get(cacheKey);
-      if (hit !== undefined) {
-        return { ok: true, status: 200, host: 'ram-cache', data: hit };
-      }
-    }
+    const geoKey: GeoRegionKey = opts?.region || 'bd';
+    const geo = GEO_REGION_PRESETS[geoKey];
+    const cacheKey = opts?.cacheKey ? `${opts.cacheKey}:lang=${reqLang}:reg=${geoKey}` : undefined;
 
-    const hosts = opts?.sports ? [MB_SPORTS_API] : MB_API_HOSTS;
-    const jwt = opts?.sports
-      ? { token: '', cookie: '' }
-      : opts?.requireJwt
-        ? await ensureMovieBoxJwt(false)
-        : { token: cachedJwtToken, cookie: cachedJwtCookie };
+    const executeFetch = async (): Promise<{ ok: boolean; status: number; host: string; data: unknown }> => {
+      const hosts = opts?.sports ? [MB_SPORTS_API] : MB_API_HOSTS;
+      const jwt = opts?.sports
+        ? { token: '', cookie: '' }
+        : opts?.requireJwt
+          ? await ensureMovieBoxJwt(false)
+          : { token: cachedJwtToken, cookie: cachedJwtCookie };
 
-    let lastStatus = 502;
-    let lastData: unknown = { code: 502, message: 'Upstream unreachable' };
-    let lastHost = hosts[0];
+      let lastStatus = 502;
+      let lastData: unknown = { code: 502, message: 'Upstream unreachable' };
+      let lastHost = hosts[0];
 
-    for (const host of hosts) {
-      lastHost = host;
-      try {
-        const headers: Record<string, string> = {
-          'User-Agent': UA_DESKTOP,
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Referer: opts?.referer || `${MB_LATEST_WEB}/`,
-          'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka' }),
-          'X-Vip-Restrict': '0',
-          'X-No-High-Risk-Restrict': '1',
-          'X-Request-Lang': reqLang,
-        };
-        if (!opts?.requireJwt && !opts?.sports) {
-          headers['X-Client-Token'] = generateMovieBoxClientToken(serverClockOffsetSec);
-        }
-        if (!opts?.sports && jwt.token) {
-          headers.Authorization = `Bearer ${jwt.token}`;
-          headers['x-token'] = jwt.token;
-        }
-        if (!opts?.sports && jwt.cookie) {
-          headers.Cookie = jwt.cookie;
-        }
-
-        const res = await fetch(`${host}${pathWithQuery}`, {
-          method: opts?.method || 'GET',
-          headers,
-          body: opts?.body ? JSON.stringify(opts.body) : undefined,
-          signal: AbortSignal.timeout(9000),
-        });
-        lastStatus = res.status;
-        const json = (await res.json()) as { code?: number; data?: unknown };
-        lastData = json;
-
-        // If JWT expired or token rejected, refresh once and retry immediately without stale X-Client-Token
-        if (res.status === 400 || json.code === 400) {
-          const fresh = await ensureMovieBoxJwt(true);
-          delete headers['X-Client-Token'];
-          if (fresh.token) {
-            headers.Authorization = `Bearer ${fresh.token}`;
-            headers['x-token'] = fresh.token;
-            headers.Cookie = fresh.cookie;
+      for (let hIdx = 0; hIdx < hosts.length; hIdx++) {
+        const host = hosts[hIdx];
+        lastHost = host;
+        try {
+          const clientInfo: Record<string, string> = { timezone: geo.timezone };
+          if (geo.country) clientInfo.country = geo.country;
+          const headers: Record<string, string> = {
+            'User-Agent': UA_DESKTOP,
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            Referer: opts?.referer || `${MB_LATEST_WEB}/`,
+            'X-Client-Info': JSON.stringify(clientInfo),
+            'X-Vip-Restrict': '0',
+            'X-No-High-Risk-Restrict': '1',
+            'X-Request-Lang': reqLang,
+          };
+          if (geo.ip && !opts?.sports) {
+            headers['X-Forwarded-For'] = geo.ip;
+            headers['X-Real-IP'] = geo.ip;
           }
-          const retry = await fetch(`${host}${pathWithQuery}`, {
+          if (!opts?.requireJwt && !opts?.sports) {
+            headers['X-Client-Token'] = generateMovieBoxClientToken(serverClockOffsetSec);
+          }
+          if (!opts?.sports && jwt.token) {
+            headers.Authorization = `Bearer ${jwt.token}`;
+            headers['x-token'] = jwt.token;
+          }
+          if (!opts?.sports && jwt.cookie) {
+            headers.Cookie = jwt.cookie;
+          }
+
+          const timeoutMs = hIdx === 0 ? 4500 : 5000;
+          const res = await fetch(`${host}${pathWithQuery}`, {
             method: opts?.method || 'GET',
             headers,
             body: opts?.body ? JSON.stringify(opts.body) : undefined,
-            signal: AbortSignal.timeout(9000),
+            signal: AbortSignal.timeout(timeoutMs),
           });
-          lastStatus = retry.status;
-          const retryJson = (await retry.json()) as { code?: number; data?: unknown };
-          lastData = retryJson;
-          if (retry.ok && (retryJson.code === 0 || retryJson.code === undefined)) {
-            const payload = retryJson.data ?? retryJson;
+          lastStatus = res.status;
+          const json = (await res.json()) as { code?: number; data?: unknown };
+          lastData = json;
+
+          // If JWT expired or token rejected, refresh once and retry immediately without stale X-Client-Token
+          if (res.status === 400 || json.code === 400) {
+            const fresh = await ensureMovieBoxJwt(true);
+            delete headers['X-Client-Token'];
+            if (fresh.token) {
+              headers.Authorization = `Bearer ${fresh.token}`;
+              headers['x-token'] = fresh.token;
+              headers.Cookie = fresh.cookie;
+            }
+            const retry = await fetch(`${host}${pathWithQuery}`, {
+              method: opts?.method || 'GET',
+              headers,
+              body: opts?.body ? JSON.stringify(opts.body) : undefined,
+              signal: AbortSignal.timeout(5000),
+            });
+            lastStatus = retry.status;
+            const retryJson = (await retry.json()) as { code?: number; data?: unknown };
+            lastData = retryJson;
+            if (retry.ok && (retryJson.code === 0 || retryJson.code === undefined)) {
+              const payload = retryJson.data ?? retryJson;
+              if (cacheKey && opts?.cacheTtlMs) v1Cache.set(cacheKey, payload, opts.cacheTtlMs);
+              return { ok: true, status: 200, host, data: payload };
+            }
+          }
+
+          if (res.ok && (json.code === 0 || json.code === undefined)) {
+            const payload = json.data ?? json;
             if (cacheKey && opts?.cacheTtlMs) v1Cache.set(cacheKey, payload, opts.cacheTtlMs);
             return { ok: true, status: 200, host, data: payload };
           }
+        } catch (err) {
+          lastData = { error: (err as Error)?.message || 'Network timeout' };
         }
-
-        if (res.ok && (json.code === 0 || json.code === undefined)) {
-          const payload = json.data ?? json;
-          if (cacheKey && opts?.cacheTtlMs) v1Cache.set(cacheKey, payload, opts.cacheTtlMs);
-          return { ok: true, status: 200, host, data: payload };
-        }
-      } catch (err) {
-        lastData = { error: (err as Error)?.message || 'Network timeout' };
       }
+
+      return { ok: false, status: lastStatus, host: lastHost, data: lastData };
+    };
+
+    // Stale-While-Revalidate + In-Flight Deduplication: return warm cache in 0ms while refreshing silently!
+    if (cacheKey) {
+      const hit = v1Cache.getWithStale(cacheKey);
+      if (hit) {
+        if (hit.isStale && !inFlightUpstream.has(cacheKey)) {
+          const bgRefresh = executeFetch().finally(() => {
+            inFlightUpstream.delete(cacheKey);
+          });
+          inFlightUpstream.set(cacheKey, bgRefresh);
+        }
+        return { ok: true, status: 200, host: hit.isStale ? 'ram-swr' : 'ram-cache', data: hit.data };
+      }
+
+      const existing = inFlightUpstream.get(cacheKey);
+      if (existing) {
+        return existing;
+      }
+
+      const promise = executeFetch().finally(() => {
+        inFlightUpstream.delete(cacheKey);
+      });
+      inFlightUpstream.set(cacheKey, promise);
+      return promise;
     }
 
-    return { ok: false, status: lastStatus, host: lastHost, data: lastData };
+    return executeFetch();
   }
 
   function extractOriginHost(req: Request): string {
@@ -970,6 +1065,8 @@ export function mountUnifiedApiV1AndAdmin(
 
     const heroSlideshow: TaggedApiCard[] = [];
     const seenBanner = new Set<string>();
+    const categories: Array<{ title: string; image: string; query: string }> = [];
+    const seenShelfTitles = new Set<string>();
     const shelves: Array<{
       id: string;
       position: number;
@@ -987,21 +1084,45 @@ export function mountUnifiedApiV1AndAdmin(
         const bannerObj = op.banner as { items?: Array<Record<string, unknown>> } | undefined;
         const bItems = Array.isArray(bannerObj?.items) ? bannerObj.items : [];
         for (const bItem of bItems) {
+          if (Number(bItem.subjectType) === 0 && !bItem.subject) continue;
           const bannerImg = String((bItem.image as { url?: string } | undefined)?.url || '').trim();
           const hasRealSubject = Boolean(bItem.subject && typeof bItem.subject === 'object');
           const subjectObj = (hasRealSubject ? bItem.subject : bItem) as Record<string, unknown>;
           const mapped = mapMovieBoxRawSubjectToCard(subjectObj, bannerImg);
           if (!mapped || seenBanner.has(mapped.path)) continue;
           if (!hasRealSubject && (!mapped.subjectId || mapped.subjectId === '0')) continue;
-          if (/\b(?:get\s+free\s+premium|download\s+app|vip\s+pass|subscribe\s+now)\b/i.test(mapped.title)) continue;
+          if (
+            /\b(?:get\s+free\s+premium|invite\s+friends|join\s+moviebox|download\s+app|vip\s+pass|subscribe\s+now)\b/i.test(
+              mapped.title
+            )
+          ) {
+            continue;
+          }
           if (excludeAdult && mapped.isAdult) continue;
           if (filterForeign && isIrrelevantForeignCard(mapped)) continue;
           seenBanner.add(mapped.path);
           heroSlideshow.push(mapped);
         }
+      } else if (opType === 'FILTER' && Array.isArray(op.filters)) {
+        for (const f of op.filters as Array<Record<string, unknown>>) {
+          const fTitle = String(f.title || '').trim();
+          const fImg = String((f.image as { url?: string } | undefined)?.url || '').trim();
+          const fQuery = String(f.query || '').trim();
+          if (fTitle) {
+            categories.push({ title: fTitle, image: fImg, query: fQuery });
+          }
+        }
       } else {
         if (filterForeign && opTitle && IRRELEVANT_REGIONAL_SHELF_RX.test(opTitle)) return;
         if (excludeAdult && opTitle && /\b(?:adult|18\+|erotic|midnight)\b/i.test(opTitle)) return;
+        // Deduplicate duplicate MovieBox BD shelves (e.g. "🔥Trending Now" and "🔥Trending now")
+        const normShelfKey = opTitle
+          .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+          .toLowerCase()
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (normShelfKey && seenShelfTitles.has(normShelfKey)) return;
+
         const rawSubjects = Array.isArray(op.subjects) ? op.subjects : [];
         const mappedItems: TaggedApiCard[] = [];
         const seenShelf = new Set<string>();
@@ -1014,6 +1135,7 @@ export function mountUnifiedApiV1AndAdmin(
           mappedItems.push(card);
         }
         if (opTitle && mappedItems.length > 0) {
+          if (normShelfKey) seenShelfTitles.add(normShelfKey);
           shelves.push({
             id: `mb-shelf-${idx}`,
             position: Number(op.position ?? idx),
@@ -1028,6 +1150,7 @@ export function mountUnifiedApiV1AndAdmin(
 
     return {
       heroSlideshow,
+      categories,
       platforms,
       shelves,
       rawOperatingCount: ops.length,
@@ -1458,50 +1581,77 @@ export function mountUnifiedApiV1AndAdmin(
     });
   });
 
-  // 1. HOME FEED (Exact 1:1 MovieBox Home Slideshow + Shelves + Suggestions + Strictly Separate MovieLinkBD Hubs)
+  // Shared Stale-While-Revalidate + In-Flight Deduplicated MovieLinkBD Home Hubs loader
+  type MlbdHomeHubsData = {
+    latestUploads: TaggedApiCard[];
+    bangla: TaggedApiCard[];
+    bollywood: TaggedApiCard[];
+    south: TaggedApiCard[];
+  };
+  let inFlightMlbdHubs: Promise<MlbdHomeHubsData> | null = null;
+
+  const loadMlbdHubsFresh = async (): Promise<MlbdHomeHubsData> => {
+    const withBudget = (p: Promise<{ items: MovieCardItem[]; maxPage: number }>) =>
+      Promise.race([
+        p,
+        new Promise<{ items: MovieCardItem[]; maxPage: number }>((resolve) =>
+          setTimeout(() => resolve({ items: [], maxPage: 1 }), 2800)
+        ),
+      ]).catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }));
+
+    const [latest, bangla, bollywood, south] = await Promise.all([
+      withBudget(bridge.fetchMlbdCatalog('/', 1, '')),
+      withBudget(bridge.fetchMlbdCatalog('/language/bangla', 1, '')),
+      withBudget(bridge.fetchMlbdCatalog('/bollywood', 1, '')),
+      withBudget(bridge.fetchMlbdCatalog('/southIndian', 1, '')),
+    ]);
+    const built: MlbdHomeHubsData = {
+      latestUploads: tagMovieLinkBdCards(latest.items),
+      bangla: tagMovieLinkBdCards(bangla.items),
+      bollywood: tagMovieLinkBdCards(bollywood.items),
+      south: tagMovieLinkBdCards(south.items),
+    };
+    if (built.latestUploads.length > 0 || built.bangla.length > 0) {
+      v1Cache.set('mlbd:home:hubs', built, 5 * 60_000, 25 * 60_000);
+    }
+    return built;
+  };
+
+  const fetchMlbdHubs = async (): Promise<MlbdHomeHubsData> => {
+    const hit = v1Cache.getWithStale('mlbd:home:hubs') as { data: MlbdHomeHubsData; isStale: boolean } | undefined;
+    if (hit) {
+      if (hit.isStale && !inFlightMlbdHubs) {
+        inFlightMlbdHubs = loadMlbdHubsFresh().finally(() => {
+          inFlightMlbdHubs = null;
+        });
+      }
+      return hit.data;
+    }
+    if (inFlightMlbdHubs) return inFlightMlbdHubs;
+    inFlightMlbdHubs = loadMlbdHubsFresh().finally(() => {
+      inFlightMlbdHubs = null;
+    });
+    return inFlightMlbdHubs;
+  };
+
+  // 1. HOME FEED (Official Bangladesh/India MovieBox APK Slideshow + Shelves + Categories + Strictly Separate MovieLinkBD Hubs)
   app.get('/api/v1/home', async (req: Request, res: Response) => {
     const source = String(req.query.source || 'all').toLowerCase();
     const lang = resolveRequestLang(req);
+    const geoRegion = resolveRequestGeoRegion(req);
     const excludeAdult = shouldExcludeAdult(req);
     const filterForeign = shouldFilterForeignRegional(req);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
 
     try {
-      const fetchMlbdHubs = async () => {
-        const cached = v1Cache.get('mlbd:home:hubs') as
-          | {
-              latestUploads: TaggedApiCard[];
-              bangla: TaggedApiCard[];
-              bollywood: TaggedApiCard[];
-              south: TaggedApiCard[];
-            }
-          | undefined;
-        if (cached) return cached;
-        const [latest, bangla, bollywood, south] = await Promise.all([
-          bridge.fetchMlbdCatalog('/', 1, '').catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 })),
-          bridge.fetchMlbdCatalog('/language/bangla', 1, '').catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 })),
-          bridge.fetchMlbdCatalog('/bollywood', 1, '').catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 })),
-          bridge.fetchMlbdCatalog('/southIndian', 1, '').catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 })),
-        ]);
-        const built = {
-          latestUploads: tagMovieLinkBdCards(latest.items),
-          bangla: tagMovieLinkBdCards(bangla.items),
-          bollywood: tagMovieLinkBdCards(bollywood.items),
-          south: tagMovieLinkBdCards(south.items),
-        };
-        if (built.latestUploads.length > 0) {
-          v1Cache.set('mlbd:home:hubs', built, 3 * 60_000);
-        }
-        return built;
-      };
-
       const [mbRaw, mbHotRaw, mbTrendingRaw, mlbdHubs] = await Promise.all([
         includeMb
           ? callMovieBoxUpstream('/wefeed-h5api-bff/home?host=movie-box.co', {
               cacheKey: 'mb:home',
-              cacheTtlMs: 3 * 60_000,
+              cacheTtlMs: 4 * 60_000,
               lang,
+              region: geoRegion,
             })
           : Promise.resolve(null),
         includeMb
@@ -1509,6 +1659,7 @@ export function mountUnifiedApiV1AndAdmin(
               cacheKey: 'mb:everyone-search',
               cacheTtlMs: 10 * 60_000,
               lang,
+              region: geoRegion,
             })
           : Promise.resolve(null),
         includeMb
@@ -1516,6 +1667,7 @@ export function mountUnifiedApiV1AndAdmin(
               cacheKey: 'mb:trending:1:24',
               cacheTtlMs: 5 * 60_000,
               lang,
+              region: geoRegion,
             })
           : Promise.resolve(null),
         includeMlbd ? fetchMlbdHubs() : Promise.resolve(null),
@@ -1525,7 +1677,7 @@ export function mountUnifiedApiV1AndAdmin(
       if (includeMb) {
         const parsedHome = mbRaw?.ok
           ? parseMovieBoxHomeExact(mbRaw.data, { excludeAdult, filterForeign })
-          : { heroSlideshow: [], platforms: [], shelves: [], rawOperatingCount: 0 };
+          : { heroSlideshow: [], categories: [], platforms: [], shelves: [], rawOperatingCount: 0 };
         const hotData = (mbHotRaw?.data || {}) as { everyoneSearch?: Array<{ title?: string }> };
         let hotSearchSuggestions = Array.isArray(hotData.everyoneSearch)
           ? hotData.everyoneSearch.map((k) => String(k?.title || '').trim()).filter(Boolean)
@@ -1551,6 +1703,7 @@ export function mountUnifiedApiV1AndAdmin(
         movieboxBlock = {
           source: 'moviebox',
           heroSlideshow: parsedHome.heroSlideshow,
+          categories: parsedHome.categories,
           platforms: parsedHome.platforms,
           shelves: parsedHome.shelves,
           hotSearchSuggestions,
@@ -1574,12 +1727,13 @@ export function mountUnifiedApiV1AndAdmin(
             }
           : null;
 
+      res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=600');
       res.json({
         ok: true,
         separated: true,
         source,
         excludeAdult,
-        region: filterForeign ? 'south-asia' : 'global',
+        region: GEO_REGION_PRESETS[geoRegion].label,
         moviebox: movieboxBlock,
         movielinkbd: movielinkbdBlock,
       });
@@ -1694,12 +1848,17 @@ export function mountUnifiedApiV1AndAdmin(
         mlbdItems = mlbdItems.filter((c) => !c.isAdult);
       }
 
-      // Drop completely unrelated fuzzy MovieBox noise (e.g. "God, Sex and Truth" for "Gopal Bhar")
-      if (strictFilter && mbItems.length > 0) {
+      // Drop completely unrelated fuzzy MovieBox noise (e.g. "God, Sex and Truth" for "Gopal Bhar"),
+      // BUT preserve semantic/category/18+ searches ("18+", "ullu", "adult", "erotic", "hot", "midnight", "uncut", genres, languages)!
+      const isSemanticOrAdultQuery =
+        /(?:^|\b)(?:18\+?|adult|erotic|ullu|kooku|altbalaji|fliz|hotshots|hot|sex|porn|softcore|hentai|uncut|midnight|bhabhi|desix|romance|romantic|action|horror|comedy|thriller|anime|drama|hindi|bangla|bengali|korean|tamil|telugu|punjabi|bollywood|hollywood|south)(?:\b|$)/i.test(
+          q
+        );
+      if (strictFilter && !isSemanticOrAdultQuery && mbItems.length > 0) {
         const qTokens = normalizeForTitleMatch(q).split(' ').filter((t) => t.length >= 2 && !MATCH_STOPWORDS.has(t));
         if (qTokens.length > 0) {
           mbItems = mbItems.filter((c) => {
-            const hay = normalizeForTitleMatch(`${c.title} ${c.description || ''}`);
+            const hay = normalizeForTitleMatch(`${c.title} ${c.description || ''} ${c.genre || ''}`);
             return qTokens.some((tok) => hay.includes(tok));
           });
         }
@@ -1797,10 +1956,12 @@ export function mountUnifiedApiV1AndAdmin(
   // 5. HOT / EVERYONE SEARCHING (#4)
   app.get('/api/v1/hot-search', async (req: Request, res: Response) => {
     const lang = resolveRequestLang(req);
+    const geoRegion = resolveRequestGeoRegion(req);
     const excludeAdult = shouldExcludeAdult(req);
     const filterForeign = shouldFilterForeignRegional(req);
     const r = await callMovieBoxUpstream('/wefeed-h5api-bff/subject/everyone-search', {
       lang,
+      region: geoRegion,
       cacheKey: 'mb:everyone-search',
       cacheTtlMs: 10 * 60_000,
     });
@@ -1818,24 +1979,27 @@ export function mountUnifiedApiV1AndAdmin(
         payload = { ...d, everyoneSearch: cleaned };
       }
     }
+    res.setHeader('Cache-Control', 'public, max-age=180, stale-while-revalidate=600');
     res.status(r.ok ? 200 : r.status).json({
       ok: r.ok,
       lang,
       excludeAdult,
-      region: filterForeign ? 'south-asia' : 'global',
+      region: GEO_REGION_PRESETS[geoRegion].label,
       data: payload,
     });
   });
 
-  // 6. GLOBAL TRENDING (#5)
+  // 6. REGIONAL / GLOBAL TRENDING (#5)
   app.get('/api/v1/trending', async (req: Request, res: Response) => {
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(40, parseInt(String(req.query.perPage || '28'), 10) || 28));
     const lang = resolveRequestLang(req);
+    const geoRegion = resolveRequestGeoRegion(req);
     const excludeAdult = shouldExcludeAdult(req);
     const filterForeign = shouldFilterForeignRegional(req);
     const r = await callMovieBoxUpstream(`/wefeed-h5api-bff/subject/trending?page=${page}&perPage=${perPage}`, {
       lang,
+      region: geoRegion,
       cacheKey: `mb:trending:${page}:${perPage}`,
       cacheTtlMs: 5 * 60_000,
     });
@@ -1853,11 +2017,12 @@ export function mountUnifiedApiV1AndAdmin(
         payload = { ...d, subjectList: filtered };
       }
     }
+    res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=600');
     res.status(r.ok ? 200 : r.status).json({
       ok: r.ok,
       lang,
       excludeAdult,
-      region: filterForeign ? 'south-asia' : 'global',
+      region: GEO_REGION_PRESETS[geoRegion].label,
       data: payload,
     });
   });
@@ -2558,6 +2723,8 @@ export function mountUnifiedApiV1AndAdmin(
       }
 
       // Strictly direct playable MP4 / HLS streams ONLY in `sources` (zero HTML/embed pages!)
+      // NOTE: Clients should play `source.url` directly from upstream CDN (0 bytes through Render!).
+      // `source.proxyUrl` is provided strictly as an optional CORS fallback for web browsers.
       const clientDirectSources = mapClientSources(playRes.sources, apiOrigin, rawApiKey, {
         directOnly: true,
         sourceHint: 'moviebox',
@@ -3047,6 +3214,32 @@ export function mountUnifiedApiV1AndAdmin(
       res.status(500).json({ ok: false, error: (err as Error)?.message || 'Reels feed fetch failed' });
     }
   });
+
+  // Background Cache Warm-Up & Silent Refresh (keeps /api/v1/home, /api/v1/trending & JWT warm for ~5-20ms responses!)
+  const prewarmUnifiedV1Caches = () => {
+    void ensureMovieBoxJwt(false).catch(() => {});
+    void callMovieBoxUpstream('/wefeed-h5api-bff/home?host=movie-box.co', {
+      cacheKey: 'mb:home',
+      cacheTtlMs: 4 * 60_000,
+      lang: 'en',
+      region: 'bd',
+    }).catch(() => {});
+    void callMovieBoxUpstream('/wefeed-h5api-bff/subject/trending?page=1&perPage=24', {
+      cacheKey: 'mb:trending:1:24',
+      cacheTtlMs: 5 * 60_000,
+      lang: 'en',
+      region: 'bd',
+    }).catch(() => {});
+    void callMovieBoxUpstream('/wefeed-h5api-bff/subject/everyone-search', {
+      cacheKey: 'mb:everyone-search',
+      cacheTtlMs: 10 * 60_000,
+      lang: 'en',
+      region: 'bd',
+    }).catch(() => {});
+    void fetchMlbdHubs().catch(() => {});
+  };
+  setTimeout(prewarmUnifiedV1Caches, 400).unref();
+  setInterval(prewarmUnifiedV1Caches, 4 * 60_000).unref();
 
   return {
     getLiveHealthSummary: async (): Promise<string> => {

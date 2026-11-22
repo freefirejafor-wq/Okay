@@ -158,6 +158,15 @@ function pruneCacheMap<K, V>(map: Map<K, V>, maxEntries: number): void {
   }
 }
 
+function sweepExpiredCacheMap<K, V extends { expiresAt: number }>(map: Map<K, V>): void {
+  const now = Date.now();
+  for (const [key, entry] of map.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      map.delete(key);
+    }
+  }
+}
+
 const catalogCache = new Map<string, CacheEntry<{ items: MovieCardItem[]; maxPage: number; activeNodeId: string }>>();
 const detailCache = new Map<string, CacheEntry<MovieDetailData>>();
 const detailTitleCache = new Map<string, CacheEntry<MovieDetailData>>();
@@ -213,11 +222,11 @@ function storeDetailInCaches(itemPath: string, det: MovieDetailData, expiresAt: 
     }
   }
   if (itemPath) {
-    pruneCacheMap(detailCache, 180);
+    pruneCacheMap(detailCache, 50);
     detailCache.set(itemPath, { data: det, expiresAt: safeExpiresAt });
   }
   if (det.title && det.episodes?.length && !itemPath) {
-    pruneCacheMap(detailTitleCache, 240);
+    pruneCacheMap(detailTitleCache, 50);
     const canon = getCanonicalTitleKey(det.title);
     if (canon) detailTitleCache.set(canon, { data: det, expiresAt: safeExpiresAt });
   }
@@ -616,15 +625,15 @@ async function fetchFromMirrors(
       const winner = await Promise.any(
         orderedNodes.slice(0, 2).map((node) => attemptNode(node, 4500))
       );
-      pruneCacheMap(mirrorHtmlCache, 60);
-      mirrorHtmlCache.set(mirrorKey, { data: winner, expiresAt: Date.now() + 45_000 });
+      pruneCacheMap(mirrorHtmlCache, 12);
+      mirrorHtmlCache.set(mirrorKey, { data: winner, expiresAt: Date.now() + 30_000 });
       return winner;
     } catch {
       for (const node of orderedNodes.slice(2)) {
         try {
           const fallbackWinner = await attemptNode(node, 5000);
-          pruneCacheMap(mirrorHtmlCache, 60);
-          mirrorHtmlCache.set(mirrorKey, { data: fallbackWinner, expiresAt: Date.now() + 45_000 });
+          pruneCacheMap(mirrorHtmlCache, 12);
+          mirrorHtmlCache.set(mirrorKey, { data: fallbackWinner, expiresAt: Date.now() + 30_000 });
           return fallbackWinner;
         } catch {
           // try next
@@ -859,6 +868,8 @@ function isSafeResolvedVideoHostUrl(rawUrl: string): boolean {
   }
 }
 
+const inFlightMlbdFslResolves = new Map<string, Promise<MlbdFslResolvedMedia | null>>();
+
 async function resolveMovieLinkBdFslDirectUrl(
   fileUrl: string,
   refererPath = '/'
@@ -870,6 +881,12 @@ async function resolveMovieLinkBdFslDirectUrl(
     return cacheHit.data;
   }
 
+  const existingInFlight = inFlightMlbdFslResolves.get(fileUrl);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const task = (async (): Promise<MlbdFslResolvedMedia | null> => {
   const ua =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -882,7 +899,7 @@ async function resolveMovieLinkBdFslDirectUrl(
 
     const step1Res = await fetch(fileUrl, {
       redirect: 'follow',
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(4500),
       headers: {
         'User-Agent': ua,
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -925,7 +942,7 @@ async function resolveMovieLinkBdFslDirectUrl(
         if (isAllowedMlbdFileUrl(fslHopUrl)) {
           const step2Res = await fetch(fslHopUrl, {
             redirect: 'follow',
-            signal: AbortSignal.timeout(7000),
+            signal: AbortSignal.timeout(4500),
             headers: {
               'User-Agent': ua,
               Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -947,14 +964,14 @@ async function resolveMovieLinkBdFslDirectUrl(
       return null;
     }
 
-    // Verify with a tiny 1-byte Range probe that upstream serves actual video (not text/html or application/zip)
+    // Verify with a tiny 16-byte Range probe that upstream serves actual video (not text/html or application/zip)
     let contentType = 'video/mp4';
     let filename = '';
     let isArchive = false;
     try {
       const probe = await fetch(directUrl, {
         redirect: 'follow',
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(2800),
         headers: {
           'User-Agent': ua,
           Range: 'bytes=0-15',
@@ -970,10 +987,7 @@ async function resolveMovieLinkBdFslDirectUrl(
       } catch {
         // ignore cancel error
       }
-      if (
-        !probe.ok &&
-        probe.status !== 206
-      ) {
+      if (!probe.ok && probe.status !== 206) {
         pruneCacheMap(mlbdFslResolveCache, 300);
         mlbdFslResolveCache.set(fileUrl, { data: null, expiresAt: Date.now() + 2 * 60_000 });
         return null;
@@ -997,11 +1011,19 @@ async function resolveMovieLinkBdFslDirectUrl(
       isArchive,
       resolvedAt: Date.now(),
     };
-    pruneCacheMap(mlbdFslResolveCache, 300);
+    pruneCacheMap(mlbdFslResolveCache, 60);
     mlbdFslResolveCache.set(fileUrl, { data: resolved, expiresAt: Date.now() + 15 * 60_000 });
     return resolved;
   } catch {
     return null;
+  }
+  })();
+
+  inFlightMlbdFslResolves.set(fileUrl, task);
+  try {
+    return await task;
+  } finally {
+    inFlightMlbdFslResolves.delete(fileUrl);
   }
 }
 
@@ -1867,6 +1889,14 @@ function mapMovieBoxShelfTitleToMeta(rawTitle: string): { bnTitle: string; categ
 
 let inFlightTokenPromise: Promise<string> | null = null;
 
+// Official Bangladesh (Dhaka) Geo-IP headers so MovieBox returns authentic BD Banner, Cinema, Top Series, Bollywood, South Indian & Bengali shelves!
+const MOVIEBOX_BD_GEO_HEADERS: Record<string, string> = {
+  'X-Forwarded-For': '103.106.238.10',
+  'X-Real-IP': '103.106.238.10',
+  'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka', country: 'BD' }),
+  'Accept-Language': 'en-US,en;q=0.9,bn-BD;q=0.8,hi;q=0.7',
+};
+
 function generateMovieBoxClientToken(): string {
   const ts = Math.floor(Date.now() / 1000);
   const rev = String(ts).split('').reverse().join('');
@@ -1903,7 +1933,7 @@ async function getMovieBoxBearerToken(needHomeSections = false): Promise<string>
                 'User-Agent':
                   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
                 Referer: 'https://movie-box.co/?utm_source=mb_app_inner_btmtip',
-                'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka' }),
+                ...MOVIEBOX_BD_GEO_HEADERS,
                 'X-Client-Token': generateMovieBoxClientToken(),
                 'X-Vip-Restrict': '0',
                 'X-No-High-Risk-Restrict': '1',
@@ -1926,23 +1956,10 @@ async function getMovieBoxBearerToken(needHomeSections = false): Promise<string>
         }
       }
 
-      // 2. Only fetch SSR operatingList from https://movie-box.co/ when explicitly requested via needHomeSections!
+      // 2. Fetch official Bangladesh BFF home operatingList when needHomeSections is requested
       const shouldFetchSsr =
         needHomeSections && (cachedMovieBoxHomeSections.length === 0 || cachedMovieBoxHomeExpiresAt <= Date.now());
-      const ssrPromise = shouldFetchSsr
-        ? fetch(`${MOVIEBOX_ORIGIN}/`, {
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
-              Accept: 'text/html,application/xhtml+xml',
-              'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8,hi;q=0.7',
-            },
-            signal: AbortSignal.timeout(3800),
-          })
-            .then((r) => (r.ok ? r.text() : ''))
-            .then((html) => (html ? extractMovieBoxNuxtOperatingList(html) : []))
-            .catch(() => [])
-        : Promise.resolve([]);
+      const ssrPromise = Promise.resolve([] as any[]);
 
       let bffOps: any[] = [];
       if (shouldFetchSsr) {
@@ -1957,7 +1974,7 @@ async function getMovieBoxBearerToken(needHomeSections = false): Promise<string>
                 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
               Accept: 'application/json',
               Referer: 'https://movie-box.co/?utm_source=mb_app_inner_btmtip',
-              'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka' }),
+              ...MOVIEBOX_BD_GEO_HEADERS,
               'X-Vip-Restrict': '0',
               'X-No-High-Risk-Restrict': '1',
               'X-Request-Lang': 'en',
@@ -2073,10 +2090,10 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
             'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
             Referer: 'https://movie-box.co/',
-            'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka' }),
+            ...MOVIEBOX_BD_GEO_HEADERS,
             'X-Request-Lang': 'en',
           },
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(4000),
         })
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
@@ -2087,20 +2104,24 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
         ? (mbApiHomeJson as any).data.operatingList
         : [];
 
-      // Only fall back to moviebox.ph SSR if h5-api operatingList failed
+      // Only fall back to moviebox.ph if primary BD h5-api operatingList failed
       if (ssrOps.length === 0) {
-        const ssrHtml = await fetch(`${MOVIEBOX_ORIGIN}/`, {
+        const altHomeJson = await fetch(`${MOVIEBOX_ORIGIN}/wefeed-h5api-bff/home?host=movie-box.co`, {
           headers: {
+            Accept: 'application/json',
             'User-Agent':
-              'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
-            Accept: 'text/html,application/xhtml+xml',
-            'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8,hi;q=0.7',
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            Referer: 'https://movie-box.co/',
+            ...MOVIEBOX_BD_GEO_HEADERS,
+            'X-Request-Lang': 'en',
           },
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(4000),
         })
-          .then((r) => (r.ok ? r.text() : ''))
-          .catch(() => '');
-        ssrOps = ssrHtml ? extractMovieBoxNuxtOperatingList(ssrHtml) : [];
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        ssrOps = Array.isArray((altHomeJson as any)?.data?.operatingList)
+          ? (altHomeJson as any).data.operatingList
+          : [];
       }
       void ssrHtmlFallback;
       const banners: MovieCardItem[] = [];
@@ -2112,11 +2133,11 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
 
       const defaultQuickCategories: MovieBoxQuickCategory[] = [
         {
-          id: 'qc-hollywood',
-          title: 'Hollywood',
-          bnTitle: 'হলিউড মুভি',
-          image: 'https://pbcdnw.aoneroom.com/image/2025/01/13/683063a45b61be3be1f9d7ef9b2d3072.png',
-          path: '/language/english',
+          id: 'qc-bengali',
+          title: 'Bengali Movies',
+          bnTitle: 'বাংলা মুভি ও নাটক',
+          image: 'https://pub-69b6234af505413bbeac2bbc8039195c.r2.dev/poster_4g8viv1792499980.jpg',
+          path: '/language/bangla',
         },
         {
           id: 'qc-bollywood',
@@ -2126,18 +2147,18 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
           path: '/bollywood',
         },
         {
-          id: 'qc-bengali',
-          title: 'Bengali Movies',
-          bnTitle: 'বাংলা মুভি ও নাটক',
-          image: 'https://pub-69b6234af505413bbeac2bbc8039195c.r2.dev/poster_4g8viv1792499980.jpg',
-          path: '/language/bangla',
-        },
-        {
           id: 'qc-south',
           title: 'South Indian',
           bnTitle: 'সাউথ ইন্ডিয়ান',
           image: 'https://pub-69b6234af505413bbeac2bbc8039195c.r2.dev/poster_06g5z71792073020.jpg',
           path: '/southIndian',
+        },
+        {
+          id: 'qc-hollywood',
+          title: 'Hollywood',
+          bnTitle: 'হলিউড মুভি',
+          image: 'https://pbcdnw.aoneroom.com/image/2025/01/13/683063a45b61be3be1f9d7ef9b2d3072.png',
+          path: '/language/english',
         },
         {
           id: 'qc-kdrama',
@@ -2147,18 +2168,18 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
           path: '/drama',
         },
         {
-          id: 'qc-western',
-          title: 'Western TV',
-          bnTitle: 'ওয়েস্টার্ন টিভি',
-          image: 'https://pbcdnw.aoneroom.com/image/2025/01/13/3f4884c8e0f1fd7c92a4bf2c4a6b5e81.png',
-          path: '/category/western-tv',
-        },
-        {
           id: 'qc-anime',
           title: 'Anime in Hindi',
           bnTitle: 'হিন্দি ও জাপানিজ অ্যানিমে',
           image: 'https://image.tmdb.org/t/p/original/n8rforZjHAB9uxqbwy7g6EdertA.jpg',
           path: '/category/anime-hindi',
+        },
+        {
+          id: 'qc-western',
+          title: 'Western TV',
+          bnTitle: 'ওয়েস্টার্ন টিভি',
+          image: 'https://pbcdnw.aoneroom.com/image/2025/01/13/3f4884c8e0f1fd7c92a4bf2c4a6b5e81.png',
+          path: '/category/western-tv',
         },
       ];
 
@@ -2171,7 +2192,7 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
         }
         if (/\bnollywood\b/i.test(genre)) return true;
         if (
-          /\b(?:get\s+free\s+premium|download\s+app|vip\s+pass|tyler\s*perry|kwa\s*baba|jenifa|nollywood|the\s+gospel\s+of\s+christmas)\b|\[tagalog\]/i.test(
+          /\b(?:get\s+free\s+premium|invite\s+friends|join\s+moviebox|download\s+app|vip\s+pass|tyler\s*perry|kwa\s*baba|jenifa|nollywood|the\s+gospel\s+of\s+christmas)\b|\[tagalog\]/i.test(
             cardTitle
           )
         ) {
@@ -2179,6 +2200,14 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
         }
         return false;
       };
+
+      const normalizeShelfKey = (rawTitle: string): string =>
+        rawTitle
+          .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+          .toLowerCase()
+          .replace(/\bthe\b/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
 
       for (const op of ssrOps) {
         const opType = String(op?.type || '').trim();
@@ -2190,7 +2219,7 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
             const hasRealSubj = Boolean(raw?.subject && typeof raw.subject === 'object');
             const rawSubj = hasRealSubj ? raw.subject : raw;
             const sid = String(rawSubj?.subjectId || raw?.subjectId || '').trim();
-            if (!sid || sid === '0' || seenBannerIds.has(sid)) continue;
+            if (!sid || sid === '0' || Number(raw?.subjectType) === 0 || seenBannerIds.has(sid)) continue;
             const bTitle = String(rawSubj?.title || raw?.title || '').trim();
             if (isAfricanOrPromoSubject(rawSubj, bTitle)) continue;
             seenBannerIds.add(sid);
@@ -2243,8 +2272,9 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
             });
           }
         } else if (opType === 'SUBJECTS_MOVIE' && Array.isArray(op?.subjects) && opTitle) {
-          const shelfKey = opTitle.toLowerCase().replace(/\bthe\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+          const shelfKey = normalizeShelfKey(opTitle);
           if (
+            !shelfKey ||
             seenShelfIds.has(shelfKey) ||
             /nollywood|ghallywood|black\s*shows|bet\+|banner_africa|\bafrica(?:n)?\b|swahili|yoruba|hausa|filipino|tagalog|patok\s*na|bl\s*story|bl\s*series|girls'?[\s]*love|sport|football|cricket|mango|manga/i.test(
               opTitle.toLowerCase()
@@ -2282,8 +2312,9 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
       if (shelves.length === 0 && cachedMovieBoxHomeSections.length > 0) {
         for (const sec of cachedMovieBoxHomeSections) {
           if (sec.type !== 'SUBJECTS_MOVIE' || !sec.title) continue;
-          const shelfKey = sec.title.toLowerCase();
+          const shelfKey = normalizeShelfKey(sec.title);
           if (
+            !shelfKey ||
             seenShelfIds.has(shelfKey) ||
             /nollywood|ghallywood|black\s*shows|bet\+|banner_africa|\bafrica(?:n)?\b|swahili|yoruba|hausa|bl\s*story|sport|football|cricket|mango|manga/i.test(
               shelfKey
@@ -2313,19 +2344,22 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
         }
       }
 
-      // Always guarantee South Asian & Bengali shelves from MovieBox's direct catalog API regardless of server Geo-IP!
+      // Only supplement missing regional shelves (BD /home already includes Bollywood, South Indian & Top Anime Series!)
+      const hasShelfMatching = (pattern: RegExp) => shelves.some((s) => pattern.test(s.title.toLowerCase()));
       const regionalCuratedSpecs = [
         {
           key: 'trending bengali movies',
-          title: 'Trending Bengali Movies',
-          bnTitle: 'ট্রেন্ডিং বাংলা মুভি ও নাটক',
+          existsRx: /bengali|bangla/i,
+          title: 'New Bengali Movies & Natok',
+          bnTitle: 'নতুন বাংলা মুভি ও নাটক',
           categoryPath: '/language/bangla',
           badge: 'BANGLA HIT',
           path: '/language/bangla',
         },
         {
           key: 'bollywood movie',
-          title: 'Bollywood Movie',
+          existsRx: /bollywood/i,
+          title: 'Bollywood',
           bnTitle: 'বলিউড ও ইন্ডিয়ান সিনেমা',
           categoryPath: '/bollywood',
           badge: 'BOLLYWOOD',
@@ -2333,23 +2367,16 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
         },
         {
           key: 'south indian movie',
-          title: 'South Indian & Hindi Dubbed',
+          existsRx: /south\s*indian/i,
+          title: 'South Indian',
           bnTitle: 'সাউথ ইন্ডিয়ান ও হিন্দি ডাবিং',
           categoryPath: '/southIndian',
           badge: 'SOUTH DUB',
           path: '/southIndian',
         },
-        {
-          key: 'anime in hindi',
-          title: 'Anime in Hindi',
-          bnTitle: 'হিন্দি ডাবিং অ্যানিমে',
-          categoryPath: '/category/anime-hindi',
-          badge: 'HINDI ANIME',
-          path: '/category/anime-hindi',
-        },
       ];
 
-      const missingRegional = regionalCuratedSpecs.filter((sp) => !seenShelfIds.has(sp.key));
+      const missingRegional = regionalCuratedSpecs.filter((sp) => !hasShelfMatching(sp.existsRx));
       const [regSettled, mlbdBanglaRes, mlbdLatestRes] = await Promise.all([
         missingRegional.length > 0
           ? Promise.allSettled(missingRegional.map((sp) => fetchMovieBoxCatalog(sp.path, 1, '')))
@@ -2357,13 +2384,13 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
         Promise.race([
           fetchMovieLinkBdCatalog('/language/bangla', 1, ''),
           new Promise<{ items: MovieCardItem[]; maxPage: number }>((resolve) =>
-            setTimeout(() => resolve({ items: [], maxPage: 1 }), 4500)
+            setTimeout(() => resolve({ items: [], maxPage: 1 }), 2800)
           ),
         ]).catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 })),
         Promise.race([
           fetchMovieLinkBdCatalog('/', 1, ''),
           new Promise<{ items: MovieCardItem[]; maxPage: number }>((resolve) =>
-            setTimeout(() => resolve({ items: [], maxPage: 1 }), 4500)
+            setTimeout(() => resolve({ items: [], maxPage: 1 }), 2800)
           ),
         ]).catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 })),
       ]);
@@ -2401,26 +2428,22 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
         });
       }
 
-      // Preserve MovieBox's authentic homepage order (Popular Series & Popular Movie first, then Regional & Genres)
+      // Preserve Official MovieBox Bangladesh APK Homepage Order!
       const priorityOrder = [
-        'popular series',
-        'popular movie',
-        'trending bengali movies',
-        'latest bangla & hindi uploads',
-        'bollywood movie',
+        'trending now',
+        'cinema',
+        'top series',
+        'new bengali',
+        'bollywood',
         'south indian',
-        'trending in indian cinema',
-        'trending drama',
-        'trending movie',
-        'hollywood movie',
-        'epic fantasy',
+        'latest bangla',
+        'hollywood',
+        'top anime',
+        'indian drama',
         'k-drama',
         'c-drama',
-        'asian drama',
-        'anime in hindi',
-        'anime',
+        'hot short tv',
         'western tv',
-        'action',
       ];
       shelves.sort((a, b) => {
         const ia = priorityOrder.findIndex((k) => a.title.toLowerCase().includes(k));
@@ -2886,7 +2909,7 @@ async function fetchMovieBoxCatalog(
     Accept: 'application/json',
     'User-Agent':
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-    'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka' }),
+    ...MOVIEBOX_BD_GEO_HEADERS,
     'X-Vip-Restrict': '0',
     'X-No-High-Risk-Restrict': '1',
     'X-Request-Lang': 'en',
@@ -3242,10 +3265,10 @@ async function fetchMovieBoxCatalog(
         .map((entry) => entry.card);
 
       if (rankedCards.length > 0) {
-        pruneCacheMap(mbSearchCache, 200);
+        pruneCacheMap(mbSearchCache, 50);
         mbSearchCache.set(searchCacheKey, {
           items: rankedCards,
-          expiresAt: Date.now() + 300_000,
+          expiresAt: Date.now() + 180_000,
         });
       }
       return rankedCards;
@@ -3642,14 +3665,16 @@ async function fetchCdnByteRangeBuffer(
 ): Promise<{ buf: Buffer; totalSize: number; contentType: string } | null> {
   if (endByte < startByte || startByte < 0) return null;
   const maxLen = endByte - startByte + 1;
+  const isMlbdHost = /workers\.dev|r2\.dev|fsldownload|movielinkbd|fsl\.movielink\.tv|movielink\.tv/i.test(targetUrl);
   try {
     const res = await openMovieBoxCdnStream(
       targetUrl,
       'GET',
       {
-        'User-Agent': 'okhttp/4.12.0',
-        Referer: 'https://moviebox.ph/',
-        Origin: 'https://moviebox.ph',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Referer: isMlbdHost ? `${activeMovieLinkBdOrigin}/` : 'https://movie-box.co/',
+        Origin: isMlbdHost ? activeMovieLinkBdOrigin : 'https://movie-box.co',
         Range: `bytes=${startByte}-${endByte}`,
         Accept: '*/*',
       },
@@ -3659,7 +3684,13 @@ async function fetchCdnByteRangeBuffer(
       const contentRange = String(res.headers['content-range'] || '');
       const totalMatch = contentRange.match(/\/(\d+)$/);
       const totalSize = totalMatch ? parseInt(totalMatch[1], 10) : 0;
-      const contentType = String(res.headers['content-type'] || 'video/mp4');
+      const rawCt = String(res.headers['content-type'] || 'video/mp4');
+      if (/text\/html|application\/xhtml/i.test(rawCt)) {
+        res.destroy();
+        return null;
+      }
+      const isMkv = /matroska|octet-stream/i.test(rawCt) || /\.mkv(\?|$)/i.test(targetUrl);
+      const contentType = isMkv ? 'video/webm' : rawCt;
       const chunks: Buffer[] = [];
       let len = 0;
       for await (const chunk of res) {
@@ -3686,41 +3717,22 @@ async function fetchCdnByteRangeBuffer(
 }
 
 function prefetchParallelVirtualSegments(targetUrl: string, entry: VirtualChunkCacheEntry): void {
-  if (entry.prefetchingNext || entry.totalSize <= entry.buf.length) return;
+  if (entry.prefetchingNext || entry.tailBuf || entry.totalSize <= VIRTUAL_CHUNK_0_BYTES + VIRTUAL_TAIL_BYTES) return;
   entry.prefetchingNext = true;
 
   const totalSize = entry.totalSize;
-  const seg1Start = entry.buf.length;
-  const seg1End = Math.min(totalSize - 1, VIRTUAL_SEGMENT_1_END - 1);
-  const seg2Start = seg1End + 1;
-  const seg2End = Math.min(totalSize - 1, VIRTUAL_SEGMENT_2_END - 1);
-  const tailStart = Math.max(VIRTUAL_SEGMENT_2_END, totalSize - VIRTUAL_TAIL_BYTES);
+  const tailStart = Math.max(entry.buf.length, totalSize - VIRTUAL_TAIL_BYTES);
 
-  // Launch Segment #1, Segment #2, and Tail Segment 100% in parallel across 3 sockets!
+  // Only prefetch the MP4 tail moov atom (512KB) in background so playback never competes with heavy prefetch downloads!
   void (async () => {
     try {
-      const [seg1Res, seg2Res, tailRes] = await Promise.all([
-        seg1End >= seg1Start ? fetchCdnByteRangeBuffer(targetUrl, seg1Start, seg1End, 3500) : Promise.resolve(null),
-        seg2End >= seg2Start ? fetchCdnByteRangeBuffer(targetUrl, seg2Start, seg2End, 3800) : Promise.resolve(null),
-        !entry.tailBuf && totalSize > VIRTUAL_SEGMENT_2_END && tailStart < totalSize - 1
-          ? fetchCdnByteRangeBuffer(targetUrl, tailStart, totalSize - 1, 3000)
-          : Promise.resolve(null),
-      ]);
-
+      const tailRes = await fetchCdnByteRangeBuffer(targetUrl, tailStart, totalSize - 1, 3000);
       if (tailRes && tailRes.buf.length > 0) {
         entry.tailStart = tailStart;
         entry.tailBuf = tailRes.buf;
       }
-
-      if (seg1Res && seg1Res.buf.length > 0 && entry.buf.length === seg1Start) {
-        if (seg2Res && seg2Res.buf.length > 0 && seg1Start + seg1Res.buf.length === seg2Start) {
-          entry.buf = Buffer.concat([entry.buf, seg1Res.buf, seg2Res.buf]);
-        } else {
-          entry.buf = Buffer.concat([entry.buf, seg1Res.buf]);
-        }
-      }
     } catch {
-      // ignore background segment prefetch failure
+      // ignore background tail prefetch failure
     } finally {
       entry.prefetchingNext = false;
     }
@@ -3728,7 +3740,7 @@ function prefetchParallelVirtualSegments(targetUrl: string, entry: VirtualChunkC
 }
 
 function prewarmMovieBoxStartupChunk(targetUrl: string): void {
-  if (!targetUrl || !targetUrl.startsWith('http')) return;
+  if (!targetUrl || !targetUrl.startsWith('http') || /\.m3u8(\?|$)/i.test(targetUrl)) return;
   const existing = mbStartupChunkCache.get(targetUrl);
   if (existing && existing.expiresAt > Date.now()) {
     prefetchParallelVirtualSegments(targetUrl, existing);
@@ -3739,15 +3751,15 @@ function prewarmMovieBoxStartupChunk(targetUrl: string): void {
 
   (async () => {
     try {
-      const chunk0 = await fetchCdnByteRangeBuffer(targetUrl, 0, VIRTUAL_CHUNK_0_BYTES - 1, 6000);
+      const chunk0 = await fetchCdnByteRangeBuffer(targetUrl, 0, VIRTUAL_CHUNK_0_BYTES - 1, 4500);
       if (chunk0 && chunk0.buf.length > 32768 && chunk0.totalSize > 0) {
-        if (mbStartupChunkCache.size >= 35) {
+        if (mbStartupChunkCache.size >= 30) {
           const oldest = mbStartupChunkCache.keys().next().value;
           if (oldest) mbStartupChunkCache.delete(oldest);
         }
         const entry: VirtualChunkCacheEntry = {
           buf: chunk0.buf,
-          tailStart: Math.max(VIRTUAL_SEGMENT_2_END, chunk0.totalSize - VIRTUAL_TAIL_BYTES),
+          tailStart: Math.max(chunk0.buf.length, chunk0.totalSize - VIRTUAL_TAIL_BYTES),
           tailBuf: null,
           totalSize: chunk0.totalSize,
           contentType: chunk0.contentType,
@@ -3820,7 +3832,10 @@ async function fetchMovieBoxPlayStreams(
   let streams: any[] = [];
 
   try {
-    const fetchFromOrigin = async (origin: string, timeoutMs: number) => {
+    const fetchFromOrigin = async (
+      origin: string,
+      timeoutMs: number
+    ): Promise<{ streams: any[]; authoritativeEmpty: boolean }> => {
       const playUrl = `${origin}/wefeed-h5api-bff/subject/play?subjectId=${encodeURIComponent(
         subjectId
       )}&se=${seasonNum}&ep=${epNum}&detailPath=${encodeURIComponent(detailPath)}&streamSignType=1`;
@@ -3830,7 +3845,7 @@ async function fetchMovieBoxPlayStreams(
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
         Referer: `https://movie-box.co/movies/${detailPath}?id=${subjectId}`,
-        'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka' }),
+        ...MOVIEBOX_BD_GEO_HEADERS,
         'X-Vip-Restrict': '0',
         'X-No-High-Risk-Restrict': '1',
         'X-Request-Lang': 'en',
@@ -3842,27 +3857,40 @@ async function fetchMovieBoxPlayStreams(
       }
 
       const res = await fetch(playUrl, { headers, signal: AbortSignal.timeout(timeoutMs) });
-      if (!res.ok) throw new Error('play failed');
+      if (!res.ok) throw new Error(`play http ${res.status}`);
       const json = (await res.json()) as any;
-      if (Array.isArray(json?.data?.streams) && json.data.streams.length > 0) return json.data.streams;
-      return [];
+      if (Array.isArray(json?.data?.streams) && json.data.streams.length > 0) {
+        return { streams: json.data.streams, authoritativeEmpty: false };
+      }
+      // Clean code=0 empty response from primary API means this se/ep genuinely has no streams — do not stall 3 more mirrors!
+      return { streams: [], authoritativeEmpty: json?.code === 0 };
     };
 
-    const candidateOrigins = [
-      MOVIEBOX_FALLBACK_API_ORIGIN,
-      MOVIEBOX_ORIGIN,
-      'https://movie-box.co',
-      'https://themoviebox.xyz',
-    ];
-    for (const orig of candidateOrigins) {
+    // Fast path: hit primary edge first (normally ~150-300ms). Only race backup mirrors in parallel on network/HTTP failure!
+    let primaryFailed = false;
+    try {
+      const primary = await fetchFromOrigin(MOVIEBOX_FALLBACK_API_ORIGIN, 2400);
+      if (primary.streams.length > 0) {
+        streams = primary.streams;
+      } else if (!primary.authoritativeEmpty) {
+        primaryFailed = true;
+      }
+    } catch {
+      primaryFailed = true;
+    }
+
+    if (streams.length === 0 && primaryFailed) {
+      const backupOrigins = [MOVIEBOX_ORIGIN, 'https://movie-box.co', 'https://themoviebox.xyz'];
       try {
-        const found = await fetchFromOrigin(orig, 3800);
-        if (found.length > 0) {
-          streams = found;
-          break;
-        }
+        streams = await Promise.any(
+          backupOrigins.map(async (orig) => {
+            const r = await fetchFromOrigin(orig, 2600);
+            if (r.streams.length > 0) return r.streams;
+            throw new Error('empty backup');
+          })
+        );
       } catch {
-        // try next mirror
+        streams = [];
       }
     }
   } catch {
@@ -3957,12 +3985,13 @@ async function fetchMovieBoxPlayStreams(
     streams.find((st) => st?.id)?.id || ''
   ).trim();
   if (sources.length > 0) {
-    pruneCacheMap(mbPlayStreamCache, 150);
+    // Keep Render RAM & bandwidth at ZERO proactive video load — stream directly via upstream CDN or on-demand passthrough!
+    pruneCacheMap(mbPlayStreamCache, 50);
     mbPlayStreamCache.set(playCacheKey, {
       sources,
       buttons,
       streamId: resolvedStreamId,
-      expiresAt: Date.now() + 15 * 60_000,
+      expiresAt: Date.now() + 10 * 60_000,
     });
   }
   return { sources, buttons, streamId: resolvedStreamId };
@@ -4252,7 +4281,7 @@ async function fetchMovieBoxOfficialCaptions(
   }
 
   if (mapped.length > 0) {
-    pruneCacheMap(mbCaptionCache, 200);
+    pruneCacheMap(mbCaptionCache, 40);
     mbCaptionCache.set(capCacheKey, {
       captions: mapped,
       expiresAt: Date.now() + 30 * 60_000,
@@ -5510,6 +5539,7 @@ async function startServer() {
       ]);
 
       if (combined.length > 0) {
+        pruneCacheMap(catalogCache, 45);
         catalogCache.set(cacheKey, {
           data: { items: combined, maxPage: 1, activeNodeId: 'node-moviebox' },
           expiresAt: Date.now() + 120_000,
@@ -5581,7 +5611,7 @@ async function startServer() {
       ]);
 
       if (isAdultView) {
-        tasks.push(mlbdTask);
+        tasks.push(mlbdTask, fetchMovieBoxCatalog('/adult18plus', page, search));
       } else {
         tasks.push(fetchMovieBoxCatalog(mbTargetPath, page, search), mlbdTask);
         if (isHomeOrGlobal) {
@@ -5596,11 +5626,8 @@ async function startServer() {
       const settled = await Promise.allSettled(tasks);
       const primaryMain =
         settled[0]?.status === 'fulfilled' ? settled[0].value : { items: [], maxPage: 2500 };
-      const mlbdMain = isAdultView
-        ? primaryMain
-        : settled[1]?.status === 'fulfilled'
-          ? settled[1].value
-          : { items: [], maxPage: 520 };
+      const mlbdMain =
+        settled[1]?.status === 'fulfilled' ? settled[1].value : { items: [], maxPage: 520 };
 
       const extraRegional: MovieCardItem[] = [];
       for (let i = isAdultView ? 1 : 2; i < settled.length; i++) {
@@ -5615,13 +5642,11 @@ async function startServer() {
         upstreamBasePath.includes('bangla') ||
         (search && /গোপাল|gopal|natok|নাটক|bachelor|ব্যাচেলর|bangla|kolkata/i.test(search));
 
-      let items: MovieCardItem[] = isAdultView
-        ? primaryMain.items
-        : mergeCatalogItems(
-            deduplicateMovieCards([...extraRegional, ...primaryMain.items]),
-            mlbdMain.items,
-            Boolean(preferMlFirst)
-          );
+      let items: MovieCardItem[] = mergeCatalogItems(
+        deduplicateMovieCards([...extraRegional, ...primaryMain.items]),
+        mlbdMain.items,
+        Boolean(preferMlFirst)
+      );
 
       if (search) {
         const lowerSearch = search.toLowerCase();
@@ -5662,9 +5687,10 @@ async function startServer() {
 
       if (items.length > 0) {
         const usedNodeId = isAdultView ? 'node-mlbd' : 'node-moviebox';
+        pruneCacheMap(catalogCache, 45);
         catalogCache.set(cacheKey, {
           data: { items, maxPage, activeNodeId: usedNodeId },
-          expiresAt: Date.now() + 600_000,
+          expiresAt: Date.now() + 300_000,
         });
         res.json({
           ok: true,
@@ -6013,10 +6039,9 @@ async function startServer() {
       }
     }
 
-    // Virtual Stream Window Sizes:
-    // 4MB startup burst + 6MB rolling window delivers instant TTFB through proxy and full HTTP 206 Range seeking!
-    const INITIAL_BURST_CHUNK_BYTES = 4 * 1024 * 1024;
-    const PLAYBACK_MICRO_CHUNK_BYTES = 6 * 1024 * 1024;
+    // Ultra-lean zero-bloat passthrough chunk sizes (keeps Render RAM & CPU minimal even with many concurrent viewers!)
+    const INITIAL_BURST_CHUNK_BYTES = 1024 * 1024;
+    const PLAYBACK_MICRO_CHUNK_BYTES = 2 * 1024 * 1024;
 
     let requestedStart = 0;
     let requestedEnd = NaN;
@@ -6028,10 +6053,11 @@ async function startServer() {
       }
     }
 
-    // 1. Check Virtual Micro-Chunk RAM Cache (Serve explicit small header range probes instantly with 206 + CORS *)
+    // 1. Check Virtual Micro-Chunk RAM Cache (0ms instant hit for BOTH initial open-ended bytes=0-, bounded header probes, AND end-of-file moov atom probes!)
     if (!isDownload && req.method !== 'HEAD') {
       const ramHit = mbStartupChunkCache.get(targetUrl);
-      if (ramHit && ramHit.expiresAt > Date.now()) {
+      if (ramHit && ramHit.expiresAt > Date.now() && ramHit.totalSize > 0) {
+        // 1a. Bounded header range inside cached prefix
         if (
           !Number.isNaN(requestedEnd) &&
           requestedStart < ramHit.buf.length &&
@@ -6045,12 +6071,46 @@ async function startServer() {
           res.setHeader('Cache-Control', 'public, max-age=3600');
           res.setHeader('X-Cache', 'VIRTUAL-CHUNK-RAM-HIT');
           res.setHeader('Content-Length', String(chunk.length));
-          res.setHeader(
-            'Content-Range',
-            `bytes ${requestedStart}-${requestedEnd}/${ramHit.totalSize}`
-          );
+          res.setHeader('Content-Range', `bytes ${requestedStart}-${requestedEnd}/${ramHit.totalSize}`);
           res.end(chunk);
           return;
+        }
+        // 1b. Open-ended initial request (Range: bytes=0- or no Range) -> serve prewarmed 768KB startup burst in 0ms!
+        if (Number.isNaN(requestedEnd) && requestedStart === 0 && ramHit.buf.length >= 131072) {
+          const endIdx = ramHit.buf.length - 1;
+          res.status(206);
+          res.setHeader('Content-Type', ramHit.contentType || 'video/mp4');
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader('X-Cache', 'VIRTUAL-STARTUP-0MS-HIT');
+          res.setHeader('Content-Length', String(ramHit.buf.length));
+          res.setHeader('Content-Range', `bytes 0-${endIdx}/${ramHit.totalSize}`);
+          res.end(ramHit.buf);
+          return;
+        }
+        // 1c. End-of-file moov atom probe (browsers jump to end of MP4 to read metadata before frame #1!)
+        if (
+          ramHit.tailBuf &&
+          requestedStart >= ramHit.tailStart &&
+          requestedStart < ramHit.tailStart + ramHit.tailBuf.length
+        ) {
+          const tailOffset = requestedStart - ramHit.tailStart;
+          const tailEndByte = !Number.isNaN(requestedEnd)
+            ? Math.min(requestedEnd, ramHit.tailStart + ramHit.tailBuf.length - 1)
+            : ramHit.tailStart + ramHit.tailBuf.length - 1;
+          if (tailEndByte >= requestedStart) {
+            const sliceLen = tailEndByte - requestedStart + 1;
+            const chunk = ramHit.tailBuf.subarray(tailOffset, tailOffset + sliceLen);
+            res.status(206);
+            res.setHeader('Content-Type', ramHit.contentType || 'video/mp4');
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+            res.setHeader('X-Cache', 'VIRTUAL-TAIL-MOOV-0MS-HIT');
+            res.setHeader('Content-Length', String(chunk.length));
+            res.setHeader('Content-Range', `bytes ${requestedStart}-${tailEndByte}/${ramHit.totalSize}`);
+            res.end(chunk);
+            return;
+          }
         }
       }
     }
@@ -6089,7 +6149,7 @@ async function startServer() {
             targetUrl,
             req.method === 'HEAD' ? 'HEAD' : 'GET',
             { ...forwardHeaders, ...refererCandidates[attempt] },
-            7000
+            5500
           );
           if (candidateRes.statusCode === 200 || candidateRes.statusCode === 206) {
             upstream = candidateRes;
@@ -6182,8 +6242,8 @@ async function startServer() {
         return;
       }
 
-      // Cache only lightweight 512KB initial header in RAM for small probe ranges without competing background downloads
-      const HEADER_CACHE_BYTES = 512 * 1024;
+      // Ultra-lean passive 192KB header cache (max 4 entries = <0.8MB total RAM, 90s TTL, zero extra CDN load!)
+      const HEADER_CACHE_BYTES = 192 * 1024;
       const shouldCacheStartupChunk =
         !isDownload &&
         requestedStart === 0 &&
@@ -6206,17 +6266,14 @@ async function startServer() {
         });
         upstream.on('end', () => {
           if (collectedLen > 32768 && !mbStartupChunkCache.has(targetUrl)) {
-            if (mbStartupChunkCache.size >= 30) {
-              const oldestKey = mbStartupChunkCache.keys().next().value;
-              if (oldestKey) mbStartupChunkCache.delete(oldestKey);
-            }
+            pruneCacheMap(mbStartupChunkCache, 3);
             mbStartupChunkCache.set(targetUrl, {
               buf: Buffer.concat(collectedChunks),
               tailStart: parsedTotalSize,
               tailBuf: null,
               totalSize: parsedTotalSize,
               contentType,
-              expiresAt: Date.now() + 10 * 60_000,
+              expiresAt: Date.now() + 90_000,
             });
           }
         });
@@ -6333,7 +6390,7 @@ async function startServer() {
       let sources: StreamSource[] = [];
       if (cachedPrimary && cachedPrimary.expiresAt > nowMs && cachedPrimary.sources.length > 0) {
         sources = cachedPrimary.sources;
-      } else if (cachedAlt && cachedAlt.expiresAt > nowMs && cachedAlt.sources.length > 0) {
+      } else if (se === 0 && ep === 0 && cachedAlt && cachedAlt.expiresAt > nowMs && cachedAlt.sources.length > 0) {
         sources = cachedAlt.sources;
       } else {
         const resMain = await fetchMovieBoxPlayStreams(
@@ -6346,7 +6403,8 @@ async function startServer() {
           fallbackUrl
         );
         sources = resMain.sources;
-        if (sources.length === 0 && ((se === 0 && ep === 0) || (se === 1 && ep === 1))) {
+        // Only auto-probe S01E01 when caller did NOT request a specific season/episode (se=0 & ep=0)
+        if (sources.length === 0 && se === 0 && ep === 0) {
           const resAlt = await fetchMovieBoxPlayStreams(
             subjectId,
             detailPath,
@@ -6358,42 +6416,6 @@ async function startServer() {
           );
           sources = resAlt.sources;
         }
-      }
-      if (!sources.length && se > 1 && ep > 1) {
-        const fbPrev = await fetchMovieBoxPlayStreams(
-          subjectId,
-          detailPath,
-          se,
-          ep - 1,
-          detailPath,
-          'English / Original',
-          fallbackUrl
-        );
-        if (fbPrev.sources.length) sources = fbPrev.sources;
-      }
-      if (!sources.length && se > 1) {
-        const fbDedicatedSe = await fetchMovieBoxPlayStreams(
-          subjectId,
-          detailPath,
-          1,
-          ep,
-          detailPath,
-          'English / Original',
-          fallbackUrl
-        );
-        if (fbDedicatedSe.sources.length) sources = fbDedicatedSe.sources;
-      }
-      if (!sources.length && se >= 1) {
-        const fbMovie = await fetchMovieBoxPlayStreams(
-          subjectId,
-          detailPath,
-          0,
-          0,
-          detailPath,
-          'English',
-          fallbackUrl
-        );
-        if (fbMovie.sources.length) sources = fbMovie.sources;
       }
       if (!sources.length) {
         if (fallbackUrl) {
@@ -6566,8 +6588,8 @@ async function startServer() {
       }
       const text = await r.text();
       if (text && text.includes('-->')) {
-        pruneCacheMap(mbSrtTextCache, 150);
-        mbSrtTextCache.set(rawUrl, { text, expiresAt: Date.now() + 60 * 60_000 });
+        pruneCacheMap(mbSrtTextCache, 20);
+        mbSrtTextCache.set(rawUrl, { text, expiresAt: Date.now() + 20 * 60_000 });
       }
       const out = formatSubOutput(text);
       res.setHeader('Content-Type', out.contentType);
@@ -6622,6 +6644,7 @@ async function startServer() {
     buildEmbedBackups: (imdbId, se, ep, title, lang) => buildEmbedBackupSources(imdbId, se, ep, title, lang),
     normalizeCards: (items) => normalizeMovieCardList(items),
     encodeGatewayUrl: (rawUrl: string) => encodeGatewayToken(rawUrl),
+    prewarmStreamUrl: (rawUrl: string) => prewarmMovieBoxStartupChunk(rawUrl),
     decodeGatewayUrl: (maybeProxiedUrl: string) => {
       try {
         if (!maybeProxiedUrl || /^https?:\/\//i.test(maybeProxiedUrl)) return maybeProxiedUrl;
@@ -7577,6 +7600,22 @@ async function startServer() {
       void discoverActiveMovieLinkBdOrigin(true).catch(() => {});
     }, 15 * 60_000).unref();
     setInterval(syncLiveCategories, 300_000).unref();
+
+    // Periodic 60-second RAM Sweeper: actively evicts expired cache entries & Buffers so Render RAM stays flat & low!
+    setInterval(() => {
+      sweepExpiredCacheMap(catalogCache);
+      sweepExpiredCacheMap(detailCache);
+      sweepExpiredCacheMap(detailTitleCache);
+      sweepExpiredCacheMap(mirrorHtmlCache);
+      sweepExpiredCacheMap(mlbdFslResolveCache);
+      sweepExpiredCacheMap(mbSearchCache);
+      sweepExpiredCacheMap(mbPlayStreamCache);
+      sweepExpiredCacheMap(mbCaptionCache);
+      sweepExpiredCacheMap(mbSrtTextCache);
+      sweepExpiredCacheMap(mbStartupChunkCache);
+      pruneCacheMap(imdbIdCache, 120);
+      pruneCacheMap(cinemetaSeasonsCache, 80);
+    }, 60_000).unref();
 
     // Automatic Keep-Alive Self-Ping (every 8 minutes when external URL is configured)
     const externalUrl = (
