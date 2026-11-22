@@ -30,19 +30,19 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 
 export const SUBSCRIPTION_PLANS: Record<SubscriptionPlan, PlanDefinition> = {
-  trial1h: { id: 'trial1h', label: '1-Hour Trial', durationMs: 1 * HOUR_MS, durationDays: 1 / 24, defaultDailyLimit: 100, defaultMinuteLimit: 20 },
-  trial6h: { id: 'trial6h', label: '6-Hour Trial', durationMs: 6 * HOUR_MS, durationDays: 6 / 24, defaultDailyLimit: 200, defaultMinuteLimit: 25 },
-  trial12h: { id: 'trial12h', label: '12-Hour Trial', durationMs: 12 * HOUR_MS, durationDays: 12 / 24, defaultDailyLimit: 300, defaultMinuteLimit: 25 },
-  trial24h: { id: 'trial24h', label: '24-Hour Trial', durationMs: 24 * HOUR_MS, durationDays: 1, defaultDailyLimit: 400, defaultMinuteLimit: 30 },
-  trial3d: { id: 'trial3d', label: '3-Day Trial', durationMs: 3 * DAY_MS, durationDays: 3, defaultDailyLimit: 500, defaultMinuteLimit: 30 },
-  trial7d: { id: 'trial7d', label: '7-Day Trial', durationMs: 7 * DAY_MS, durationDays: 7, defaultDailyLimit: 1000, defaultMinuteLimit: 40 },
-  '15d': { id: '15d', label: '15 Days', durationMs: 15 * DAY_MS, durationDays: 15, defaultDailyLimit: 7500, defaultMinuteLimit: 60 },
-  '1m': { id: '1m', label: '1 Month', durationMs: 30 * DAY_MS, durationDays: 30, defaultDailyLimit: 15000, defaultMinuteLimit: 90 },
-  '2m': { id: '2m', label: '2 Months', durationMs: 60 * DAY_MS, durationDays: 60, defaultDailyLimit: 25000, defaultMinuteLimit: 120 },
-  '3m': { id: '3m', label: '3 Months', durationMs: 90 * DAY_MS, durationDays: 90, defaultDailyLimit: 35000, defaultMinuteLimit: 150 },
-  '6m': { id: '6m', label: '6 Months', durationMs: 180 * DAY_MS, durationDays: 180, defaultDailyLimit: 50000, defaultMinuteLimit: 180 },
-  '1y': { id: '1y', label: '1 Year', durationMs: 365 * DAY_MS, durationDays: 365, defaultDailyLimit: 100000, defaultMinuteLimit: 240 },
-  lifetime: { id: 'lifetime', label: 'Lifetime', durationMs: null, durationDays: null, defaultDailyLimit: 250000, defaultMinuteLimit: 300 },
+  trial1h: { id: 'trial1h', label: '1-Hour Demo', durationMs: 1 * HOUR_MS, durationDays: 1 / 24, defaultDailyLimit: 300, defaultMinuteLimit: 60 },
+  trial6h: { id: 'trial6h', label: '6-Hour Trial', durationMs: 6 * HOUR_MS, durationDays: 6 / 24, defaultDailyLimit: 600, defaultMinuteLimit: 60 },
+  trial12h: { id: 'trial12h', label: '12-Hour Trial', durationMs: 12 * HOUR_MS, durationDays: 12 / 24, defaultDailyLimit: 1000, defaultMinuteLimit: 60 },
+  trial24h: { id: 'trial24h', label: '24-Hour Trial', durationMs: 24 * HOUR_MS, durationDays: 1, defaultDailyLimit: 2000, defaultMinuteLimit: 60 },
+  trial3d: { id: 'trial3d', label: '3-Day Trial', durationMs: 3 * DAY_MS, durationDays: 3, defaultDailyLimit: 3000, defaultMinuteLimit: 80 },
+  trial7d: { id: 'trial7d', label: '7-Day Trial', durationMs: 7 * DAY_MS, durationDays: 7, defaultDailyLimit: 5000, defaultMinuteLimit: 100 },
+  '15d': { id: '15d', label: '15 Days (Unlimited)', durationMs: 15 * DAY_MS, durationDays: 15, defaultDailyLimit: 0, defaultMinuteLimit: 120 },
+  '1m': { id: '1m', label: '1 Month (Unlimited)', durationMs: 30 * DAY_MS, durationDays: 30, defaultDailyLimit: 0, defaultMinuteLimit: 180 },
+  '2m': { id: '2m', label: '2 Months (Unlimited)', durationMs: 60 * DAY_MS, durationDays: 60, defaultDailyLimit: 0, defaultMinuteLimit: 240 },
+  '3m': { id: '3m', label: '3 Months (Unlimited)', durationMs: 90 * DAY_MS, durationDays: 90, defaultDailyLimit: 0, defaultMinuteLimit: 300 },
+  '6m': { id: '6m', label: '6 Months (Unlimited)', durationMs: 180 * DAY_MS, durationDays: 180, defaultDailyLimit: 0, defaultMinuteLimit: 400 },
+  '1y': { id: '1y', label: '1 Year (Unlimited)', durationMs: 365 * DAY_MS, durationDays: 365, defaultDailyLimit: 0, defaultMinuteLimit: 500 },
+  lifetime: { id: 'lifetime', label: 'Lifetime (Unlimited)', durationMs: null, durationDays: null, defaultDailyLimit: 0, defaultMinuteLimit: 600 },
 };
 
 export interface ApiKeyRecord {
@@ -80,7 +80,7 @@ export interface KeyValidationResult {
   status?: number;
   error?: string;
   record?: ApiKeyRecord;
-  remainingDaily?: number;
+  remainingDaily?: number | null; // null = unlimited
 }
 
 const MAX_KEYS_STORED = 2000; // hard cap so registry JSON always stays < 500 KB
@@ -387,8 +387,18 @@ export class ZeroBloatApiKeyStore {
         .map((p) => p.trim().toLowerCase())
         .filter(Boolean)
         .slice(0, 10),
-      dailyLimit: Math.max(50, Math.min(1_000_000, Number(input.dailyLimit) || planDef.defaultDailyLimit)),
-      minuteLimit: Math.max(5, Math.min(2000, Number(input.minuteLimit) || planDef.defaultMinuteLimit)),
+      dailyLimit:
+        input.dailyLimit === 0
+          ? 0
+          : typeof input.dailyLimit === 'number' && Number.isFinite(input.dailyLimit) && input.dailyLimit > 0
+            ? Math.max(50, Math.min(10_000_000, Math.round(input.dailyLimit)))
+            : planDef.defaultDailyLimit,
+      minuteLimit:
+        input.minuteLimit === 0
+          ? 0
+          : typeof input.minuteLimit === 'number' && Number.isFinite(input.minuteLimit) && input.minuteLimit > 0
+            ? Math.max(10, Math.min(10_000, Math.round(input.minuteLimit)))
+            : planDef.defaultMinuteLimit,
       totalHits: 0,
       lastUsedAt: null,
     };
@@ -422,8 +432,16 @@ export class ZeroBloatApiKeyStore {
     rec.plan = plan;
     rec.status = 'active';
     rec.expiresAt = planDef.durationMs ? baseTime + planDef.durationMs : null;
-    rec.dailyLimit = Math.max(rec.dailyLimit, planDef.defaultDailyLimit);
-    rec.minuteLimit = Math.max(rec.minuteLimit, planDef.defaultMinuteLimit);
+    if (planDef.defaultDailyLimit === 0 || rec.dailyLimit === 0) {
+      rec.dailyLimit = 0; // Unlimited
+    } else {
+      rec.dailyLimit = Math.max(rec.dailyLimit, planDef.defaultDailyLimit);
+    }
+    if (planDef.defaultMinuteLimit === 0 || rec.minuteLimit === 0) {
+      rec.minuteLimit = 0;
+    } else {
+      rec.minuteLimit = Math.max(rec.minuteLimit, planDef.defaultMinuteLimit);
+    }
     await this.persistNow();
     return rec;
   }
@@ -457,9 +475,9 @@ export class ZeroBloatApiKeyStore {
   ): Promise<ApiKeyRecord | null> {
     const rec = this.findByIdOrPrefix(identifier);
     if (!rec) return null;
-    rec.dailyLimit = Math.max(50, Math.min(1_000_000, Math.round(dailyLimit)));
+    rec.dailyLimit = dailyLimit <= 0 ? 0 : Math.max(50, Math.min(10_000_000, Math.round(dailyLimit)));
     if (typeof minuteLimit === 'number' && Number.isFinite(minuteLimit)) {
-      rec.minuteLimit = Math.max(5, Math.min(2000, Math.round(minuteLimit)));
+      rec.minuteLimit = minuteLimit <= 0 ? 0 : Math.max(10, Math.min(10_000, Math.round(minuteLimit)));
     }
     await this.persistNow();
     return rec;
@@ -601,26 +619,26 @@ export class ZeroBloatApiKeyStore {
       }
     }
 
-    // Per-minute sliding counter (in-memory)
+    // Per-minute sliding counter (in-memory; 0 = unlimited)
     const nowMin = Math.floor(now / 60_000);
     const mb = this.minuteBuckets.get(rec.id);
     if (!mb || mb.window !== nowMin) {
       this.minuteBuckets.set(rec.id, { window: nowMin, count: 1 });
     } else {
-      if (mb.count >= rec.minuteLimit) {
+      if (rec.minuteLimit > 0 && mb.count >= rec.minuteLimit) {
         return { ok: false, status: 429, error: `Rate limit exceeded (${rec.minuteLimit}/min). Slow down briefly.` };
       }
       mb.count += 1;
     }
 
-    // Daily counter (in-memory)
+    // Daily counter (in-memory; 0 = unlimited)
     const today = this.todayUtc();
     const db = this.dailyBuckets.get(rec.id);
     let todayCount = 1;
     if (!db || db.day !== today) {
       this.dailyBuckets.set(rec.id, { day: today, count: 1 });
     } else {
-      if (db.count >= rec.dailyLimit) {
+      if (rec.dailyLimit > 0 && db.count >= rec.dailyLimit) {
         return { ok: false, status: 429, error: `Daily quota exceeded (${rec.dailyLimit}/day).` };
       }
       db.count += 1;
@@ -634,7 +652,7 @@ export class ZeroBloatApiKeyStore {
     return {
       ok: true,
       record: rec,
-      remainingDaily: Math.max(0, rec.dailyLimit - todayCount),
+      remainingDaily: rec.dailyLimit === 0 ? null : Math.max(0, rec.dailyLimit - todayCount),
     };
   }
 }

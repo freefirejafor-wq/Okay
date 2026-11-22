@@ -607,12 +607,14 @@ export function attachTelegramAdminBot(
   ): string {
     const base = escapeHtml(getBaseUrl());
     const keyEsc = escapeHtml(rawKeyOrPlaceholder);
+    const dailyTxt = dailyLimit === 0 ? 'Unlimited/day' : `${dailyLimit.toLocaleString()}/day`;
+    const minTxt = minuteLimit === 0 ? 'Unlimited req/min' : `${minuteLimit} req/min`;
     return [
       '🎬 <b>CinePulse Unified Movie API — Client Access Pack</b>',
       '━━━━━━━━━━━━━━━━━━━━━━',
       `👤 <b>Client:</b> ${escapeHtml(label)}`,
       `📦 <b>Plan:</b> ${escapeHtml(planLabel)} · <b>Expiry:</b> ${escapeHtml(expiryText)}`,
-      `⚡ <b>Quota:</b> ${dailyLimit.toLocaleString()}/day · ${minuteLimit} req/min`,
+      `⚡ <b>Quota:</b> ${dailyTxt} · ${minTxt}`,
       allowedDomains.length ? `🌐 <b>Domain Lock:</b> <code>${escapeHtml(allowedDomains.join(', '))}</code>` : '',
       allowedPackages.length ? `📱 <b>APK Lock:</b> <code>${escapeHtml(allowedPackages.join(', '))}</code>` : '',
       '',
@@ -665,31 +667,31 @@ export function attachTelegramAdminBot(
     const markup: InlineKeyboardMarkup = {
       inline_keyboard: [
         [
-          { text: '⚡ 1-Hour Demo (100/d)', callback_data: 'nk:plan:trial1h', style: 'primary' },
-          { text: '⏱️ 6-Hour Trial (200/d)', callback_data: 'nk:plan:trial6h', style: 'primary' },
+          { text: '⚡ 1-Hour Demo (300/d)', callback_data: 'nk:plan:trial1h', style: 'primary' },
+          { text: '⏱️ 6-Hour Trial (600/d)', callback_data: 'nk:plan:trial6h', style: 'primary' },
         ],
         [
-          { text: '⏱️ 12-Hour Trial (300/d)', callback_data: 'nk:plan:trial12h', style: 'primary' },
-          { text: '🟢 24-Hour Trial (400/d)', callback_data: 'nk:plan:trial24h', style: 'success' },
+          { text: '⏱️ 12-Hour Trial (1K/d)', callback_data: 'nk:plan:trial12h', style: 'primary' },
+          { text: '🟢 24-Hour Trial (2K/d)', callback_data: 'nk:plan:trial24h', style: 'success' },
         ],
         [
-          { text: '🟢 3-Day Trial (500/d)', callback_data: 'nk:plan:trial3d', style: 'success' },
-          { text: '🟢 7-Day Trial (1K/d)', callback_data: 'nk:plan:trial7d', style: 'success' },
+          { text: '🟢 3-Day Trial (3K/d)', callback_data: 'nk:plan:trial3d', style: 'success' },
+          { text: '🟢 7-Day Trial (5K/d)', callback_data: 'nk:plan:trial7d', style: 'success' },
         ],
         [
-          { text: '🟢 15 Days (7.5K/d)', callback_data: 'nk:plan:15d', style: 'success' },
-          { text: '🟢 1 Month (15K/d)', callback_data: 'nk:plan:1m', style: 'success' },
+          { text: '♾️ 15 Days (Unlimited)', callback_data: 'nk:plan:15d', style: 'success' },
+          { text: '♾️ 1 Month (Unlimited)', callback_data: 'nk:plan:1m', style: 'success' },
         ],
         [
-          { text: '🟢 2 Months (25K/d)', callback_data: 'nk:plan:2m', style: 'success' },
-          { text: '🟢 3 Months (35K/d)', callback_data: 'nk:plan:3m', style: 'success' },
+          { text: '♾️ 2 Months (Unlimited)', callback_data: 'nk:plan:2m', style: 'success' },
+          { text: '♾️ 3 Months (Unlimited)', callback_data: 'nk:plan:3m', style: 'success' },
         ],
         [
-          { text: '🟢 6 Months (50K/d)', callback_data: 'nk:plan:6m', style: 'success' },
-          { text: '🟢 1 Year (100K/d)', callback_data: 'nk:plan:1y', style: 'success' },
+          { text: '♾️ 6 Months (Unlimited)', callback_data: 'nk:plan:6m', style: 'success' },
+          { text: '♾️ 1 Year (Unlimited)', callback_data: 'nk:plan:1y', style: 'success' },
         ],
         [
-          { text: '👑 Lifetime Key (250K/d)', callback_data: 'nk:plan:lifetime', style: 'primary' },
+          { text: '👑 Lifetime (Unlimited · 600/min)', callback_data: 'nk:plan:lifetime', style: 'primary' },
         ],
         [
           { text: '❌ Cancel & Back', callback_data: 'menu:home', style: 'danger' },
@@ -705,11 +707,12 @@ export function attachTelegramAdminBot(
     markup: InlineKeyboardMarkup;
   } {
     const def = SUBSCRIPTION_PLANS[plan];
+    const dailyTxt = def.defaultDailyLimit === 0 ? 'Unlimited/day' : `${def.defaultDailyLimit.toLocaleString()}/day`;
     const text = [
       '✨ <b>Create New Client API Key</b>',
       '━━━━━━━━━━━━━━━━━━━━━━',
       `📦 Selected Plan: <b>${escapeHtml(def.label)}</b>`,
-      `⚡ Quota: <b>${def.defaultDailyLimit.toLocaleString()}/day</b> · ${def.defaultMinuteLimit}/min`,
+      `⚡ Quota: <b>${dailyTxt}</b> · ${def.defaultMinuteLimit}/min`,
       '',
       '✍️ <b>Step 2/2:</b> এখন ক্লায়েন্টের নাম লিখে পাঠান',
       '<i>উদাহরণ:</i> <code>RahimApp</code> অথবা <code>RahimSite mysite.com</code>',
@@ -758,7 +761,7 @@ export function attachTelegramAdminBot(
       `👤 Client: <b>${escapeHtml(record.label)}</b>`,
       `📦 Plan: <b>${SUBSCRIPTION_PLANS[record.plan].label}</b>`,
       `⏳ Expiry: <b>${formatExpiry(record.expiresAt)}</b>`,
-      `⚡ Quota: ${record.dailyLimit.toLocaleString()}/day · ${record.minuteLimit}/min`,
+      `⚡ Quota: ${record.dailyLimit === 0 ? 'Unlimited/day' : `${record.dailyLimit.toLocaleString()}/day`} · ${record.minuteLimit === 0 ? 'Unlimited' : `${record.minuteLimit}/min`}`,
       record.allowedDomains.length
         ? `🌐 Domain Lock: <code>${escapeHtml(record.allowedDomains.join(', '))}</code>`
         : '',
@@ -838,7 +841,8 @@ export function attachTelegramAdminBot(
     const summaryLines = slice.map((k) => {
       const icon = k.status !== 'active' ? '🔴' : k.isExpired ? '🟡' : '🟢';
       const statusTxt = k.status !== 'active' ? k.status.toUpperCase() : k.isExpired ? 'EXPIRED' : 'ACTIVE';
-      return `${icon} <b>${escapeHtml(k.label)}</b> · ${SUBSCRIPTION_PLANS[k.plan].label} · ${statusTxt} (${k.todayHits}/${k.dailyLimit})`;
+      const limitStr = k.dailyLimit === 0 ? '∞' : String(k.dailyLimit);
+      return `${icon} <b>${escapeHtml(k.label)}</b> · ${SUBSCRIPTION_PLANS[k.plan].label} · ${statusTxt} (${k.todayHits}/${limitStr})`;
     });
 
     const text = [
@@ -931,8 +935,8 @@ export function attachTelegramAdminBot(
       `• Key ID: <code>${rec.id}</code> (${escapeHtml(rec.prefix)}…)`,
       `• Plan: <b>${SUBSCRIPTION_PLANS[rec.plan].label}</b>`,
       `• Expiry: <b>${formatExpiry(rec.expiresAt)}</b>`,
-      `• Today Hits: <b>${rec.todayHits.toLocaleString()} / ${rec.dailyLimit.toLocaleString()}</b>`,
-      `• Total Hits: <b>${rec.totalHits.toLocaleString()}</b> · Limit: ${rec.minuteLimit}/min`,
+      `• Today Hits: <b>${rec.todayHits.toLocaleString()} / ${rec.dailyLimit === 0 ? 'Unlimited (∞)' : rec.dailyLimit.toLocaleString()}</b>`,
+      `• Total Hits: <b>${rec.totalHits.toLocaleString()}</b> · Limit: ${rec.minuteLimit === 0 ? 'Unlimited' : `${rec.minuteLimit}/min`}`,
       `• Lock: ${lockText ? `<code>${escapeHtml(lockText)}</code>` : 'None (Any Site / APK)'}`,
     ].join('\n');
 
@@ -962,7 +966,7 @@ export function attachTelegramAdminBot(
           style: 'primary',
         },
         {
-          text: '📈 Boost Quota (2x)',
+          text: rec.dailyLimit === 0 ? '🚀 Boost Speed (+100/m)' : '♾️ Set Unlimited',
           callback_data: `key:boostquota:${rec.id}`,
           style: 'success',
         },
@@ -1501,10 +1505,15 @@ export function attachTelegramAdminBot(
         await answerCallback(cq.id, '❌ Key not found', true);
         return;
       }
-      const nextDaily = Math.min(1_000_000, existing.dailyLimit * 2);
-      const nextMin = Math.min(2000, Math.round(existing.minuteLimit * 1.5));
-      await keyStore.updateKeyQuota(existing.id, nextDaily, nextMin);
-      await answerCallback(cq.id, `📈 Boosted to ${nextDaily.toLocaleString()}/day!`);
+      if (existing.dailyLimit === 0) {
+        const nextMin = existing.minuteLimit === 0 ? 0 : Math.min(10_000, existing.minuteLimit + 100);
+        await keyStore.updateKeyQuota(existing.id, 0, nextMin);
+        await answerCallback(cq.id, `🚀 Unlimited + ${nextMin === 0 ? 'Unlimited' : `${nextMin}/min`}!`);
+      } else {
+        const nextMin = Math.max(180, existing.minuteLimit);
+        await keyStore.updateKeyQuota(existing.id, 0, nextMin);
+        await answerCallback(cq.id, `♾️ Set Unlimited/day · ${nextMin}/min!`);
+      }
       const v = buildKeyDetailView(existing.id);
       await editTelegramMessage(chatId, messageId, v.text, v.markup);
       return;
@@ -1649,10 +1658,19 @@ export function attachTelegramAdminBot(
     if (cmd === '/quota') {
       pendingWizards.delete(fromId);
       const targetId = args[0] || '';
-      const dailyNum = parseInt(args[1] || '', 10);
-      const minNum = args[2] ? parseInt(args[2], 10) : undefined;
-      if (!targetId || !Number.isFinite(dailyNum) || dailyNum < 50) {
-        await sendTelegramMessage(msg.chat.id, 'Usage: <code>/quota &lt;key_id&gt; &lt;dailyLimit&gt; [minuteLimit]</code>');
+      const rawDaily = (args[1] || '').trim().toLowerCase();
+      const dailyNum = rawDaily === 'unlimited' || rawDaily === '0' ? 0 : parseInt(rawDaily, 10);
+      const rawMin = (args[2] || '').trim().toLowerCase();
+      const minNum = rawMin
+        ? rawMin === 'unlimited' || rawMin === '0'
+          ? 0
+          : parseInt(rawMin, 10)
+        : undefined;
+      if (!targetId || !Number.isFinite(dailyNum) || (dailyNum !== 0 && dailyNum < 50)) {
+        await sendTelegramMessage(
+          msg.chat.id,
+          'Usage: <code>/quota &lt;key_id&gt; unlimited [minuteLimit]</code> or <code>/quota &lt;key_id&gt; 50000 180</code>'
+        );
         return;
       }
       const updated = await keyStore.updateKeyQuota(targetId, dailyNum, minNum);

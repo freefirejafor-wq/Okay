@@ -100,24 +100,28 @@ export function renderAdminPortalHtml(): string {
         <div>
           <label>Subscription Plan</label>
           <select id="kPlan">
-            <option value="trial1h">1-Hour Demo (100/day)</option>
-            <option value="trial6h">6-Hour Trial (200/day)</option>
-            <option value="trial12h">12-Hour Trial (300/day)</option>
-            <option value="trial24h">24-Hour Trial (400/day)</option>
-            <option value="trial3d">3-Day Trial (500/day)</option>
-            <option value="trial7d">7-Day Trial (1,000/day)</option>
-            <option value="15d">15 Days (7,500/day)</option>
-            <option value="1m" selected>1 Month (15,000/day)</option>
-            <option value="2m">2 Months (25,000/day)</option>
-            <option value="3m">3 Months (35,000/day)</option>
-            <option value="6m">6 Months (50,000/day)</option>
-            <option value="1y">1 Year (100,000/day)</option>
-            <option value="lifetime">Lifetime (250,000/day)</option>
+            <option value="trial1h">1-Hour Demo (300/day · 60/min)</option>
+            <option value="trial6h">6-Hour Trial (600/day · 60/min)</option>
+            <option value="trial12h">12-Hour Trial (1,000/day · 60/min)</option>
+            <option value="trial24h">24-Hour Trial (2,000/day · 60/min)</option>
+            <option value="trial3d">3-Day Trial (3,000/day · 80/min)</option>
+            <option value="trial7d">7-Day Trial (5,000/day · 100/min)</option>
+            <option value="15d">15 Days (Unlimited · 120/min)</option>
+            <option value="1m" selected>1 Month (Unlimited · 180/min)</option>
+            <option value="2m">2 Months (Unlimited · 240/min)</option>
+            <option value="3m">3 Months (Unlimited · 300/min)</option>
+            <option value="6m">6 Months (Unlimited · 400/min)</option>
+            <option value="1y">1 Year (Unlimited · 500/min)</option>
+            <option value="lifetime">Lifetime (Unlimited · 600/min)</option>
           </select>
         </div>
         <div>
-          <label>Custom Daily Quota (optional)</label>
-          <input id="kDailyLimit" type="number" min="50" placeholder="Blank = Plan Default" />
+          <label>Custom Daily Quota (0 = Unlimited)</label>
+          <input id="kDailyLimit" type="number" min="0" placeholder="Blank = Default, 0 = Unlimited" />
+        </div>
+        <div>
+          <label>Rate Limit req/min (0 = Unlimited)</label>
+          <input id="kMinuteLimit" type="number" min="0" placeholder="Blank = Default (e.g. 180)" />
         </div>
         <div>
           <label>Website Domain Lock (optional)</label>
@@ -325,10 +329,13 @@ export function renderAdminPortalHtml(): string {
         .concat((k.allowedDomains || []).map((d) => 'Web:' + d))
         .concat((k.allowedPackages || []).map((p) => 'APK:' + p))
         .join(', ');
+      const dailyStr = k.dailyLimit === 0 ? 'Unlimited' : String(k.dailyLimit);
+      const minStr = k.minuteLimit === 0 ? 'Unlimited' : String(k.minuteLimit) + '/min';
       meta.textContent =
         'ID: ' + k.id +
         ' · Expires: ' + expText +
-        ' · Today: ' + k.todayHits + '/' + k.dailyLimit +
+        ' · Today: ' + k.todayHits + '/' + dailyStr +
+        ' · Rate: ' + minStr +
         ' · Total: ' + k.totalHits +
         (locks ? ' · Locks: ' + locks : '');
       info.appendChild(meta);
@@ -336,6 +343,17 @@ export function renderAdminPortalHtml(): string {
 
       const actions = document.createElement('div');
       actions.className = 'row';
+
+      const unlBtn = document.createElement('button');
+      unlBtn.className = 'sec';
+      unlBtn.textContent = 'Set Unlimited';
+      unlBtn.onclick = async () => {
+        await api('/api/admin/keys/' + encodeURIComponent(k.id) + '/quota', {
+          method: 'POST',
+          body: JSON.stringify({ dailyLimit: 0, minuteLimit: Math.max(180, Number(k.minuteLimit || 0)) }),
+        });
+        loadKeys();
+      };
 
       const resetBtn = document.createElement('button');
       resetBtn.className = 'sec';
@@ -375,6 +393,7 @@ export function renderAdminPortalHtml(): string {
         loadKeys();
       };
 
+      actions.appendChild(unlBtn);
       actions.appendChild(resetBtn);
       actions.appendChild(renewBtn);
       actions.appendChild(toggleBtn);
@@ -385,7 +404,10 @@ export function renderAdminPortalHtml(): string {
   }
 
   async function issueKey(planOverride, labelOverride) {
-    const dailyVal = parseInt($('kDailyLimit').value || '', 10);
+    const rawDailyStr = ($('kDailyLimit').value || '').trim();
+    const rawMinStr = ($('kMinuteLimit').value || '').trim();
+    const dailyVal = rawDailyStr !== '' ? parseInt(rawDailyStr, 10) : NaN;
+    const minVal = rawMinStr !== '' ? parseInt(rawMinStr, 10) : NaN;
     const { data } = await api('/api/admin/keys', {
       method: 'POST',
       body: JSON.stringify({
@@ -393,7 +415,8 @@ export function renderAdminPortalHtml(): string {
         plan: planOverride || $('kPlan').value,
         allowedDomains: $('kDomains').value,
         allowedPackages: $('kPackages').value,
-        ...(Number.isFinite(dailyVal) && dailyVal >= 50 ? { dailyLimit: dailyVal } : {}),
+        ...(Number.isFinite(dailyVal) && (dailyVal === 0 || dailyVal >= 50) ? { dailyLimit: dailyVal } : {}),
+        ...(Number.isFinite(minVal) && (minVal === 0 || minVal >= 10) ? { minuteLimit: minVal } : {}),
       }),
     });
     const box = $('newKeyBox');
@@ -413,6 +436,7 @@ export function renderAdminPortalHtml(): string {
     renderSnippets(data.apiKey);
     $('kLabel').value = '';
     $('kDailyLimit').value = '';
+    $('kMinuteLimit').value = '';
     await loadKeys();
   }
 

@@ -156,10 +156,11 @@ export interface UnifiedApiBridge {
     title: string,
     lang: string,
     cookieHeader: string
-  ) => Promise<{ sources: StreamSource[]; buttons: DirectDownloadButton[] }>;
+  ) => Promise<{ sources: StreamSource[]; buttons: DirectDownloadButton[]; streamId?: string }>;
   resolveImdbId: (title: string, year: string, isSeries: boolean) => Promise<string>;
   buildEmbedBackups: (imdbId: string, se: number, ep: number, title: string, lang: string) => StreamSource[];
   normalizeCards: (items: MovieCardItem[]) => MovieCardItem[];
+  encodeGatewayUrl?: (rawUrl: string) => string;
   decodeGatewayUrl?: (maybeProxiedUrl: string) => string;
   getTelegramBotStatus?: () => Record<string, unknown>;
   syncTelegramWebhook?: () => Promise<{ ok: boolean; mode: string; detail: string }>;
@@ -360,22 +361,82 @@ export function mountUnifiedApiV1AndAdmin(
     return host ? `${proto}://${host}` : '';
   }
 
-  function toClientPlayableUrl(rawOrProxied: string, apiOrigin: string, rawApiKey: string): {
+  function buildStreamPlaybackHeaders(
+    directUrl: string,
+    sourceHint?: 'moviebox' | 'movielinkbd'
+  ): Record<string, string> {
+    const isMlbd =
+      sourceHint === 'movielinkbd' ||
+      /workers\.dev|r2\.dev|fsldownload|movielinkbd/i.test(directUrl || '');
+    if (isMlbd) {
+      const mlbdOrigin = bridge.getActiveMlbdOrigin();
+      return {
+        Referer: `${mlbdOrigin}/`,
+        Origin: mlbdOrigin,
+        'User-Agent': UA_DESKTOP,
+      };
+    }
+    return {
+      Referer: `${MB_CLASSIC_WEB}/`,
+      Origin: MB_CLASSIC_WEB,
+      'User-Agent': UA_DESKTOP,
+    };
+  }
+
+  function isDirectPlayableMediaSource(src: StreamSource, resolvedUrl: string): boolean {
+    if (!resolvedUrl) return false;
+    if (src.type === 'iframe') return false;
+    if (
+      /vidsrc|2embed|multiembed|autoembed|superembed|embed\.su|smashy|vidlink\.pro|moviesapi|videasy|embed\//i.test(
+        resolvedUrl
+      )
+    ) {
+      return false;
+    }
+    return (
+      src.type === 'mp4' ||
+      src.type === 'hls' ||
+      /\.(mp4|m3u8|mkv|webm)(\?|$)/i.test(resolvedUrl) ||
+      resolvedUrl.includes('/api/mb-stream') ||
+      resolvedUrl.includes('/api/mb-ep-stream')
+    );
+  }
+
+  function toClientPlayableUrl(
+    rawOrProxied: string,
+    apiOrigin: string,
+    rawApiKey: string
+  ): {
     url: string;
     proxyUrl?: string;
     resolveStreamUrl?: string;
   } {
     const clean = (rawOrProxied || '').trim();
     if (!clean) return { url: '' };
-    if (/^https?:\/\//i.test(clean)) return { url: clean };
 
-    const decodedDirect = bridge.decodeGatewayUrl ? bridge.decodeGatewayUrl(clean) : '';
     const appendKey = (absUrl: string): string => {
       if (!rawApiKey) return absUrl;
       const sep = absUrl.includes('?') ? '&' : '?';
       return `${absUrl}${sep}api_key=${encodeURIComponent(rawApiKey)}`;
     };
 
+    const buildProxyFromDirect = (directHttpUrl: string): string | undefined => {
+      if (!apiOrigin || !bridge.encodeGatewayUrl) return undefined;
+      if (!/^https?:\/\//i.test(directHttpUrl)) return undefined;
+      const isHls = /\.m3u8(\?|$)/i.test(directHttpUrl);
+      const endpoint = isHls ? '/api/mb-stream' : '/api/mb-stream.mp4';
+      const tok = bridge.encodeGatewayUrl(directHttpUrl);
+      return appendKey(`${apiOrigin}${endpoint}?t=${encodeURIComponent(tok)}`);
+    };
+
+    if (/^https?:\/\//i.test(clean)) {
+      return {
+        url: clean,
+        proxyUrl: buildProxyFromDirect(clean),
+      };
+    }
+
+    const decodedDirect = bridge.decodeGatewayUrl ? bridge.decodeGatewayUrl(clean) : '';
     const absoluteProxy = apiOrigin && clean.startsWith('/') ? appendKey(`${apiOrigin}${clean}`) : clean;
 
     if (clean.startsWith('/api/mb-ep-stream')) {
@@ -387,7 +448,9 @@ export function mountUnifiedApiV1AndAdmin(
         const se = u.searchParams.get('se') || '1';
         const ep = u.searchParams.get('ep') || '1';
         if (sid && apiOrigin) {
-          resolveStreamUrl = `${apiOrigin}/api/v1/stream?subjectId=${encodeURIComponent(sid)}&detailPath=${encodeURIComponent(dp)}&se=${encodeURIComponent(se)}&ep=${encodeURIComponent(ep)}`;
+          resolveStreamUrl = appendKey(
+            `${apiOrigin}/api/v1/stream?subjectId=${encodeURIComponent(sid)}&detailPath=${encodeURIComponent(dp)}&se=${encodeURIComponent(se)}&ep=${encodeURIComponent(ep)}`
+          );
         }
       } catch {
         // ignore parse failure
@@ -400,9 +463,11 @@ export function mountUnifiedApiV1AndAdmin(
     }
 
     if (decodedDirect && /^https?:\/\//i.test(decodedDirect)) {
+      // Strip any malformed legacy &fb= parameter by rebuilding clean proxy URL when encoder is available
+      const cleanProxy = buildProxyFromDirect(decodedDirect) || absoluteProxy;
       return {
         url: decodedDirect,
-        proxyUrl: absoluteProxy,
+        proxyUrl: cleanProxy,
       };
     }
 
@@ -412,33 +477,70 @@ export function mountUnifiedApiV1AndAdmin(
   function mapClientSources(
     sources: StreamSource[],
     apiOrigin: string,
-    rawApiKey: string
-  ): Array<StreamSource & { proxyUrl?: string; resolveStreamUrl?: string }> {
-    return (sources || []).map((src) => {
+    rawApiKey: string,
+    opts?: { directOnly?: boolean; sourceHint?: 'moviebox' | 'movielinkbd' }
+  ): Array<
+    StreamSource & {
+      format: 'mp4' | 'hls' | 'iframe';
+      headers: Record<string, string>;
+      proxyHeaders: Record<string, string>;
+      proxyUrl?: string;
+      resolveStreamUrl?: string;
+    }
+  > {
+    const directOnly = opts?.directOnly !== false;
+    const mapped: Array<
+      StreamSource & {
+        format: 'mp4' | 'hls' | 'iframe';
+        headers: Record<string, string>;
+        proxyHeaders: Record<string, string>;
+        proxyUrl?: string;
+        resolveStreamUrl?: string;
+      }
+    > = [];
+
+    for (const src of sources || []) {
       const resolved = toClientPlayableUrl(src.url, apiOrigin, rawApiKey);
+      const finalUrl = resolved.url || src.url;
+      if (directOnly && !isDirectPlayableMediaSource(src, finalUrl)) {
+        continue;
+      }
+      const isHls = src.type === 'hls' || /\.m3u8(\?|$)/i.test(finalUrl);
+      const format: 'mp4' | 'hls' | 'iframe' =
+        src.type === 'iframe' ? 'iframe' : isHls ? 'hls' : 'mp4';
       const resolvedDl = src.downloadUrl
         ? toClientPlayableUrl(src.downloadUrl, apiOrigin, rawApiKey).url
         : undefined;
-      return {
+      const isAlreadyProxy =
+        finalUrl.includes('/api/mb-stream') || finalUrl.includes('/api/mb-ep-stream');
+      mapped.push({
         ...src,
-        url: resolved.url || src.url,
+        type: format === 'iframe' ? 'iframe' : format,
+        format,
+        url: finalUrl,
+        headers: isAlreadyProxy ? {} : buildStreamPlaybackHeaders(finalUrl, opts?.sourceHint),
+        proxyHeaders: {},
         ...(resolved.proxyUrl ? { proxyUrl: resolved.proxyUrl } : {}),
         ...(resolved.resolveStreamUrl ? { resolveStreamUrl: resolved.resolveStreamUrl } : {}),
         ...(resolvedDl ? { downloadUrl: resolvedDl } : {}),
-      };
-    });
+      });
+    }
+    return mapped;
   }
 
   function mapClientDownloadButtons(
     buttons: DirectDownloadButton[],
     apiOrigin: string,
     rawApiKey: string
-  ): DirectDownloadButton[] {
+  ): Array<DirectDownloadButton & { proxyUrl?: string; headers?: Record<string, string> }> {
     return (buttons || []).map((btn) => {
       const resolved = toClientPlayableUrl(btn.url, apiOrigin, rawApiKey);
+      const finalUrl = resolved.url || btn.url;
       return {
         ...btn,
-        url: resolved.url || btn.url,
+        url: finalUrl,
+        ...(resolved.proxyUrl ? { proxyUrl: resolved.proxyUrl } : {}),
+        headers: buildStreamPlaybackHeaders(finalUrl),
       };
     });
   }
@@ -802,13 +904,22 @@ export function mountUnifiedApiV1AndAdmin(
   });
 
   app.post('/api/admin/keys/:id/quota', requireAdminAuth, async (req: Request, res: Response) => {
-    const body = (req.body || {}) as { dailyLimit?: number; minuteLimit?: number };
-    const daily = Number(body.dailyLimit);
-    if (!Number.isFinite(daily) || daily < 50) {
-      res.status(400).json({ ok: false, error: 'dailyLimit must be a number >= 50.' });
+    const body = (req.body || {}) as { dailyLimit?: number | string; minuteLimit?: number | string };
+    const rawDaily = String(body.dailyLimit ?? '').trim().toLowerCase();
+    const daily = rawDaily === 'unlimited' || rawDaily === '0' ? 0 : Number(body.dailyLimit);
+    if (!Number.isFinite(daily) || (daily !== 0 && daily < 50)) {
+      res.status(400).json({ ok: false, error: 'dailyLimit must be 0 (unlimited) or a number >= 50.' });
       return;
     }
-    const min = body.minuteLimit !== undefined ? Number(body.minuteLimit) : undefined;
+    let min: number | undefined;
+    if (body.minuteLimit !== undefined && String(body.minuteLimit).trim() !== '') {
+      const rawMin = String(body.minuteLimit).trim().toLowerCase();
+      min = rawMin === 'unlimited' || rawMin === '0' ? 0 : Number(body.minuteLimit);
+      if (!Number.isFinite(min) || (min !== 0 && min < 10)) {
+        res.status(400).json({ ok: false, error: 'minuteLimit must be 0 (unlimited) or a number >= 10.' });
+        return;
+      }
+    }
     const updated = await keyStore.updateKeyQuota(req.params.id, daily, min);
     if (!updated) {
       res.status(404).json({ ok: false, error: 'Key not found.' });
@@ -887,14 +998,17 @@ export function mountUnifiedApiV1AndAdmin(
   // =========================================================================
 
   app.use('/api/v1', (req: Request, res: Response, next: NextFunction) => {
-    // Clean CORS for external Website clients using API keys (no cookies/credentials)
-    const origin = String(req.headers.origin || '').trim();
-    if (origin && /^https?:\/\//i.test(origin)) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-    }
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-api-key, X-App-Package, x-cp-sig, x-cp-client');
+    // Universal CORS (*) for all external Website, WebView, and Mobile clients using API keys
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Range, Authorization, x-api-key, X-App-Package, x-cp-sig, x-cp-client'
+    );
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Plan, X-Quota-Remaining, X-Plan-Expires'
+    );
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -923,7 +1037,7 @@ export function mountUnifiedApiV1AndAdmin(
 
     if (check.record) {
       res.setHeader('X-Plan', check.record.plan);
-      res.setHeader('X-Quota-Remaining', String(check.remainingDaily ?? 0));
+      res.setHeader('X-Quota-Remaining', check.remainingDaily === null ? 'unlimited' : String(check.remainingDaily ?? 0));
       if (check.record.expiresAt) {
         res.setHeader('X-Plan-Expires', new Date(check.record.expiresAt).toISOString());
       } else {
@@ -937,13 +1051,25 @@ export function mountUnifiedApiV1AndAdmin(
 
   // 0. Unified Status & Docs
   app.get('/api/v1/status', (_req: Request, res: Response) => {
-    const rec = (res.locals as { apiKeyRecord?: { label: string; plan: SubscriptionPlan; expiresAt: number | null; dailyLimit: number } }).apiKeyRecord;
+    const rec = (
+      res.locals as {
+        apiKeyRecord?: {
+          label: string;
+          plan: SubscriptionPlan;
+          expiresAt: number | null;
+          dailyLimit: number;
+          minuteLimit: number;
+        };
+      }
+    ).apiKeyRecord;
     res.json({
       ok: true,
-      version: 'v2.2.0-full-dual-source-parity',
+      version: 'v2.3.0-direct-media-cors-206',
       strictSourceSeparation: true,
+      corsEnabled: '*',
+      range206ProxySupported: true,
       supportedLanguages: Array.from(ALLOWED_MB_LANGS),
-      streamMode: process.env.ENABLE_V1_STREAM_PROXY === 'true' ? 'direct-and-proxy' : 'direct-zero-bandwidth',
+      streamMode: 'direct-with-cors-206-proxy-backup',
       upstreamSources: {
         movieBoxPrimary: MB_PRIMARY_API,
         movieBoxWeb: [MB_LATEST_WEB, MB_CLASSIC_WEB, MB_THEMOVIEBOX_WEB],
@@ -957,9 +1083,20 @@ export function mountUnifiedApiV1AndAdmin(
             planLabel: SUBSCRIPTION_PLANS[rec.plan]?.label || rec.plan,
             expiresAt: rec.expiresAt ? new Date(rec.expiresAt).toISOString() : 'lifetime',
             expiresInSeconds: rec.expiresAt ? Math.max(0, Math.floor((rec.expiresAt - Date.now()) / 1000)) : null,
-            dailyLimit: rec.dailyLimit,
+            unlimitedDaily: rec.dailyLimit === 0,
+            dailyLimit: rec.dailyLimit === 0 ? 'unlimited' : rec.dailyLimit,
+            minuteLimit: rec.minuteLimit === 0 ? 'unlimited' : rec.minuteLimit,
           }
-        : { label: 'Internal Client', plan: 'internal', planLabel: 'Internal', expiresAt: 'lifetime', expiresInSeconds: null },
+        : {
+            label: 'Internal Client',
+            plan: 'internal',
+            planLabel: 'Internal',
+            expiresAt: 'lifetime',
+            expiresInSeconds: null,
+            unlimitedDaily: true,
+            dailyLimit: 'unlimited',
+            minuteLimit: 'unlimited',
+          },
       endpoints: [
         'GET /api/v1/home?source=all|moviebox|movielinkbd&lang=en (Exact MovieBox Slideshow + Shelves + Separate MovieLinkBD Hubs)',
         'GET /api/v1/categories (Complete Directory of ALL MovieBox Channels + 17 MovieLinkBD OTTs, 14 Collections, 26 Languages, 23 Genres, 18+, WWE)',
@@ -1702,7 +1839,10 @@ export function mountUnifiedApiV1AndAdmin(
       const isolatedEpisodes = (detail.episodes || []).map((ep) => ({
         ...ep,
         source: resolvedSource,
-        sources: mapClientSources(ep.sources || [], apiOrigin, rawApiKey),
+        sources: mapClientSources(ep.sources || [], apiOrigin, rawApiKey, {
+          directOnly: true,
+          sourceHint: resolvedSource,
+        }),
       }));
 
       const isolatedDetail = {
@@ -1724,9 +1864,8 @@ export function mountUnifiedApiV1AndAdmin(
         totalSeasons: seasons.length || (detail.typeBadge === 'SERIES' ? 1 : 0),
         seasons,
         totalEpisodes: isolatedEpisodes.length,
-        playbackHeaders: isMovieBoxPath
-          ? { Referer: `${MB_CLASSIC_WEB}/` }
-          : { Referer: `${bridge.getActiveMlbdOrigin()}/` },
+        playbackHeaders: buildStreamPlaybackHeaders('', resolvedSource),
+        proxyHeaders: {},
         detail: isolatedDetail,
       });
     } catch (err) {
@@ -1734,17 +1873,65 @@ export function mountUnifiedApiV1AndAdmin(
     }
   });
 
-  // 12. DIRECT MP4 PLAY STREAMS (#11 — Supports ?subjectId= OR direct ?title=Squid+Game&se=1&ep=1)
+  // 12. DIRECT MP4 / HLS PLAY STREAMS (#11 — Direct Playable Media Only + Per-Stream Headers + Full HTTP 206 CORS Proxy Backup)
   app.get('/api/v1/stream', async (req: Request, res: Response) => {
     let subjectId = String(req.query.subjectId || req.query.id || '').trim();
     let detailPath = String(req.query.detailPath || req.query.slug || 'movie').trim();
+    const rawPathParam = String(req.query.path || '').trim();
+    const hasExplicitSe = req.query.se !== undefined || req.query.season !== undefined;
+    const hasExplicitEp = req.query.ep !== undefined || req.query.episode !== undefined;
     let se = Math.max(0, parseInt(String(req.query.se || req.query.season || '0'), 10) || 0);
     let ep = Math.max(0, parseInt(String(req.query.ep || req.query.episode || '0'), 10) || 0);
     const titleQuery = String(req.query.title || req.query.q || '').trim().slice(0, 120);
     let title = titleQuery || detailPath;
     const lang = String(req.query.lang || 'Original Audio').trim();
+    const includeEmbeds = String(req.query.includeEmbeds || '0') === '1';
+    const apiOrigin = getPublicApiOrigin(req);
+    const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
 
     try {
+      // Support MovieLinkBD ?path=/movie/... or ?path=/series/... directly if provided
+      if (!subjectId && rawPathParam && !rawPathParam.startsWith('/mb/')) {
+        const mlbdDetail = await bridge.fetchMlbdDetail(rawPathParam, titleQuery);
+        if (!mlbdDetail) {
+          res.status(404).json({ ok: false, source: 'movielinkbd', error: 'MovieLinkBD title not found.' });
+          return;
+        }
+        const episodes = mlbdDetail.episodes || [];
+        const matchedEp =
+          (se > 0 || ep > 0
+            ? episodes.find((e) => (e.season || 1) === (se || 1) && (e.number || 1) === (ep || 1))
+            : null) || episodes[0];
+        const directSources = mapClientSources(matchedEp?.sources || [], apiOrigin, rawApiKey, {
+          directOnly: true,
+          sourceHint: 'movielinkbd',
+        });
+        const clientDownloads = mapClientDownloadButtons(mlbdDetail.downloadButtons || [], apiOrigin, rawApiKey);
+        res.json({
+          ok: true,
+          source: 'movielinkbd',
+          mode: 'direct-with-cors-206-proxy',
+          resolvedTitle: mlbdDetail.title,
+          path: rawPathParam,
+          season: matchedEp?.season || se,
+          episode: matchedEp?.number || ep,
+          playbackHeaders: buildStreamPlaybackHeaders('', 'movielinkbd'),
+          proxyHeaders: {},
+          directMediaCount: directSources.length,
+          directMp4Count: directSources.filter((s) => s.format === 'mp4').length,
+          directHlsCount: directSources.filter((s) => s.format === 'hls').length,
+          sources: directSources,
+          downloads: clientDownloads,
+        });
+        return;
+      }
+
+      if (!subjectId && rawPathParam.startsWith('/mb/')) {
+        const mbParts = rawPathParam.replace(/^\/mb\//, '').split('/').filter(Boolean);
+        if (mbParts[0]) subjectId = mbParts[0];
+        if (mbParts[1]) detailPath = mbParts[1];
+      }
+
       if (!subjectId && titleQuery) {
         const matched = await resolveTitleToMovieBoxSubject(titleQuery);
         if (!matched) {
@@ -1754,7 +1941,7 @@ export function mountUnifiedApiV1AndAdmin(
         subjectId = matched.subjectId;
         detailPath = matched.detailPath;
         title = matched.title;
-        if (matched.isSeries && se === 0 && ep === 0) {
+        if (matched.isSeries && !hasExplicitSe && !hasExplicitEp) {
           se = 1;
           ep = 1;
         }
@@ -1763,55 +1950,120 @@ export function mountUnifiedApiV1AndAdmin(
       if (!subjectId) {
         res.status(400).json({
           ok: false,
-          error: 'Provide ?subjectId=<id> or ?title=Squid+Game&se=1&ep=1.',
+          error: 'Provide ?subjectId=<id>, ?title=Lucifer&se=1&ep=1, or ?path=/movie/...',
         });
         return;
       }
 
-      const jwt = await ensureMovieBoxJwt(false);
-      const [playRes, imdbId] = await Promise.all([
-        bridge.fetchMbPlayStreams(subjectId, detailPath, se, ep, title, lang, jwt.cookie),
-        Promise.race([
-          bridge.resolveImdbId(title, '', se > 0),
-          new Promise<string>((r) => setTimeout(() => r(''), 700)),
-        ]),
-      ]);
-      const embedBackups = bridge.buildEmbedBackups(imdbId, se, ep, title, lang);
-      const apiOrigin = getPublicApiOrigin(req);
-      const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
-      const clientDirectSources = mapClientSources(playRes.sources, apiOrigin, rawApiKey);
-      const clientEmbedSources = mapClientSources(embedBackups, apiOrigin, rawApiKey);
+      let resolvedSe = se;
+      let resolvedEp = ep;
+      let playRes = await bridge.fetchMbPlayStreams(subjectId, detailPath, resolvedSe, resolvedEp, title, lang, '');
+
+      // Automatic Series / Movie Se/Ep Fallback (prevents empty/400 streams on series like Lucifer when se=0&ep=0!)
+      if (playRes.sources.length === 0 && resolvedSe === 0 && resolvedEp === 0) {
+        const seriesFallback = await bridge.fetchMbPlayStreams(subjectId, detailPath, 1, 1, title, lang, '');
+        if (seriesFallback.sources.length > 0) {
+          playRes = seriesFallback;
+          resolvedSe = 1;
+          resolvedEp = 1;
+        }
+      } else if (playRes.sources.length === 0 && (resolvedSe > 0 || resolvedEp > 0)) {
+        if (resolvedSe > 1) {
+          const se1Fallback = await bridge.fetchMbPlayStreams(subjectId, detailPath, 1, Math.max(1, resolvedEp), title, lang, '');
+          if (se1Fallback.sources.length > 0) {
+            playRes = se1Fallback;
+            resolvedSe = 1;
+            resolvedEp = Math.max(1, resolvedEp);
+          }
+        }
+        if (playRes.sources.length === 0) {
+          const movieFallback = await bridge.fetchMbPlayStreams(subjectId, detailPath, 0, 0, title, lang, '');
+          if (movieFallback.sources.length > 0) {
+            playRes = movieFallback;
+            resolvedSe = 0;
+            resolvedEp = 0;
+          }
+        }
+      }
+
+      // Strictly direct playable MP4 / HLS streams ONLY in `sources` (zero HTML/embed pages!)
+      const clientDirectSources = mapClientSources(playRes.sources, apiOrigin, rawApiKey, {
+        directOnly: true,
+        sourceHint: 'moviebox',
+      });
       const clientDownloads = mapClientDownloadButtons(playRes.buttons, apiOrigin, rawApiKey);
 
+      let optionalEmbeds: ReturnType<typeof mapClientSources> | undefined;
+      let imdbId: string | null = null;
+      if (includeEmbeds) {
+        imdbId =
+          (await Promise.race([
+            bridge.resolveImdbId(title, '', resolvedSe > 0),
+            new Promise<string>((r) => setTimeout(() => r(''), 700)),
+          ])) || null;
+        if (imdbId) {
+          const embedBackups = bridge.buildEmbedBackups(imdbId, resolvedSe, resolvedEp, title, lang);
+          optionalEmbeds = mapClientSources(embedBackups, apiOrigin, rawApiKey, { directOnly: false });
+        }
+      }
+
+      const defaultPlaybackHeaders = buildStreamPlaybackHeaders('', 'moviebox');
       res.json({
         ok: true,
-        mode: 'direct-zero-bandwidth',
+        source: 'moviebox',
+        mode: 'direct-with-cors-206-proxy',
         resolvedTitle: title,
         subjectId,
         detailPath,
-        season: se,
-        episode: ep,
-        imdbId: imdbId || null,
-        playbackHeaders: { Referer: `${MB_CLASSIC_WEB}/` },
-        directMp4Count: clientDirectSources.length,
-        cloudHlsCount: clientEmbedSources.length,
-        sources: [...clientDirectSources, ...clientEmbedSources],
+        streamId: playRes.streamId || null,
+        season: resolvedSe,
+        episode: resolvedEp,
+        imdbId,
+        playbackHeaders: defaultPlaybackHeaders,
+        proxyHeaders: {},
+        directMediaCount: clientDirectSources.length,
+        directMp4Count: clientDirectSources.filter((s) => s.format === 'mp4').length,
+        directHlsCount: clientDirectSources.filter((s) => s.format === 'hls').length,
+        sources: clientDirectSources,
         downloads: clientDownloads,
+        ...(includeEmbeds ? { embeds: optionalEmbeds || [] } : {}),
       });
     } catch (err) {
       res.status(500).json({ ok: false, error: (err as Error)?.message || 'Stream resolution failed' });
     }
   });
 
-  // 13. OFFICIAL SUBTITLES / CAPTIONS (#12)
+  // 13. OFFICIAL SUBTITLES / CAPTIONS (#12 — Includes CORS * SRT & WebVTT Proxy URLs for Browser & Android!)
   app.get('/api/v1/captions', async (req: Request, res: Response) => {
     const subjectId = String(req.query.subjectId || req.query.id || '').trim();
-    const streamId = String(req.query.streamId || req.query.stream_id || '').trim();
+    let streamId = String(req.query.streamId || req.query.stream_id || '').trim();
     const detailPath = String(req.query.detailPath || req.query.slug || 'movie').trim();
-    if (!subjectId || !streamId) {
-      res.status(400).json({ ok: false, error: 'Provide ?subjectId=<id>&streamId=<streamId>.' });
+    const se = Math.max(0, parseInt(String(req.query.se || req.query.season || '0'), 10) || 0);
+    const ep = Math.max(0, parseInt(String(req.query.ep || req.query.episode || '0'), 10) || 0);
+
+    if (!subjectId) {
+      res.status(400).json({ ok: false, error: 'Provide ?subjectId=<id>&streamId=<streamId> (or ?subjectId=<id>&se=1&ep=1).' });
       return;
     }
+
+    // Auto-resolve streamId if caller only supplied subjectId (+ optional se/ep)
+    if (!streamId) {
+      try {
+        let playRes = await bridge.fetchMbPlayStreams(subjectId, detailPath, se, ep, detailPath, 'Original Audio', '');
+        if (!playRes.streamId && se === 0 && ep === 0) {
+          playRes = await bridge.fetchMbPlayStreams(subjectId, detailPath, 1, 1, detailPath, 'Original Audio', '');
+        }
+        streamId = playRes.streamId || '';
+      } catch {
+        // continue with empty streamId check below
+      }
+    }
+
+    if (!streamId) {
+      res.status(400).json({ ok: false, error: 'Could not resolve streamId. Pass ?subjectId=<id>&streamId=<streamId>.' });
+      return;
+    }
+
     const r = await callMovieBoxUpstream(
       `/wefeed-h5api-bff/subject/caption?format=MP4&id=${encodeURIComponent(streamId)}&subjectId=${encodeURIComponent(subjectId)}&detailPath=${encodeURIComponent(detailPath)}`,
       {
@@ -1820,7 +2072,45 @@ export function mountUnifiedApiV1AndAdmin(
         cacheTtlMs: 20 * 60_000,
       }
     );
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, data: r.data });
+
+    const apiOrigin = getPublicApiOrigin(req);
+    const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
+    const keySuffix = rawApiKey ? `&api_key=${encodeURIComponent(rawApiKey)}` : '';
+    const rawCaptions = Array.isArray((r.data as { captions?: unknown[] } | null)?.captions)
+      ? ((r.data as { captions: Array<Record<string, unknown>> }).captions)
+      : [];
+
+    const captions = rawCaptions
+      .map((c) => {
+        const directUrl = String(c.url || '').trim();
+        if (!directUrl || !/^https?:\/\//i.test(directUrl)) return null;
+        const tok = bridge.encodeGatewayUrl ? bridge.encodeGatewayUrl(directUrl) : '';
+        const proxyUrl = tok && apiOrigin
+          ? `${apiOrigin}/api/mb-subtitle-srt?t=${encodeURIComponent(tok)}${keySuffix}`
+          : directUrl;
+        const vttUrl = tok && apiOrigin
+          ? `${apiOrigin}/api/mb-subtitle-srt?t=${encodeURIComponent(tok)}&format=vtt${keySuffix}`
+          : directUrl;
+        return {
+          id: String(c.id || ''),
+          lang: String(c.lan || c.lang || 'en'),
+          label: String(c.lanName || c.label || c.lan || 'Subtitle'),
+          url: directUrl,
+          proxyUrl,
+          vttUrl,
+          size: Number(c.size || 0) || 0,
+        };
+      })
+      .filter(Boolean);
+
+    res.status(r.ok ? 200 : r.status).json({
+      ok: r.ok,
+      subjectId,
+      streamId,
+      totalCaptions: captions.length,
+      captions,
+      data: r.data,
+    });
   });
 
   // 14. RELATED / SIMILAR MOVIES (#13)
@@ -1998,12 +2288,18 @@ export function mountUnifiedApiV1AndAdmin(
       genres: string[];
       typeBadge: string;
       videoUrl: string | null;
+      proxyUrl: string | null;
+      headers: Record<string, string>;
+      proxyHeaders: Record<string, string>;
       durationSec: number;
       width: number;
       height: number;
       detailsEndpoint: string;
       streamEndpoint: string;
     }
+
+    const reelApiOrigin = getPublicApiOrigin(req);
+    const reelRawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
 
     const toReelItem = (raw: unknown, reelType: 'trailer' | 'shorttv'): ReelFeedItem | null => {
       if (!raw || typeof raw !== 'object') return null;
@@ -2027,6 +2323,7 @@ export function mountUnifiedApiV1AndAdmin(
       const videoUrl = /^https?:\/\//i.test(videoUrlRaw) ? videoUrlRaw : null;
       if (reelType === 'trailer' && !videoUrl) return null;
 
+      const resolvedVideo = videoUrl ? toClientPlayableUrl(videoUrl, reelApiOrigin, reelRawApiKey) : null;
       const subjectType = Number(s.subjectType || 1);
       const isSeries = subjectType === 2 || subjectType === 7;
       const se = isSeries ? 1 : 0;
@@ -2053,6 +2350,9 @@ export function mountUnifiedApiV1AndAdmin(
         genres,
         typeBadge: reelType === 'shorttv' ? 'SHORTTV' : isSeries ? 'SERIES' : 'MOVIE',
         videoUrl,
+        proxyUrl: resolvedVideo?.proxyUrl || null,
+        headers: videoUrl ? buildStreamPlaybackHeaders(videoUrl, 'moviebox') : {},
+        proxyHeaders: {},
         durationSec: Number(vidObj.duration || s.duration || 0) || 0,
         width: Number(vidObj.width || coverObj.width || 0) || 0,
         height: Number(vidObj.height || coverObj.height || 0) || 0,

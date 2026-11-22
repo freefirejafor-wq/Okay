@@ -3301,7 +3301,12 @@ async function fetchMovieBoxPlayStreams(
 
   const promise = (async () => {
 
-  // Race both fast MovieBox origins in parallel so stream URLs resolve in ~180ms!
+  // Guard: fallbackVideoUrl must be an actual http(s) media URL (never a cookie or non-URL string)
+  const safeFallbackVideoUrl = /^https?:\/\//i.test(String(fallbackVideoUrl || '').trim())
+    ? String(fallbackVideoUrl).trim()
+    : '';
+
+  // Try fast MovieBox origins with automatic failover so stream URLs resolve reliably
   const token = cachedMovieBoxToken || (await getMovieBoxBearerToken());
   let streams: any[] = [];
 
@@ -3314,8 +3319,8 @@ async function fetchMovieBoxPlayStreams(
       const headers: Record<string, string> = {
         Accept: 'application/json',
         'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-        Referer: `${MOVIEBOX_ORIGIN}/movies/${detailPath}?id=${subjectId}`,
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Referer: `https://movie-box.co/movies/${detailPath}?id=${subjectId}`,
         'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka' }),
         'X-Vip-Restrict': '0',
         'X-No-High-Risk-Restrict': '1',
@@ -3330,21 +3335,35 @@ async function fetchMovieBoxPlayStreams(
       const res = await fetch(playUrl, { headers, signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) throw new Error('play failed');
       const json = (await res.json()) as any;
-      if (Array.isArray(json?.data?.streams)) return json.data.streams;
+      if (Array.isArray(json?.data?.streams) && json.data.streams.length > 0) return json.data.streams;
       return [];
     };
 
-    streams = await fetchFromOrigin(MOVIEBOX_FALLBACK_API_ORIGIN, 1200).catch(() =>
-      fetchFromOrigin(MOVIEBOX_ORIGIN, 1200)
-    );
+    const candidateOrigins = [
+      MOVIEBOX_FALLBACK_API_ORIGIN,
+      MOVIEBOX_ORIGIN,
+      'https://movie-box.co',
+      'https://themoviebox.xyz',
+    ];
+    for (const orig of candidateOrigins) {
+      try {
+        const found = await fetchFromOrigin(orig, 3800);
+        if (found.length > 0) {
+          streams = found;
+          break;
+        }
+      } catch {
+        // try next mirror
+      }
+    }
   } catch {
     streams = [];
   }
 
   const sources: StreamSource[] = [];
   const buttons: DirectDownloadButton[] = [];
-  const fbParam = fallbackVideoUrl
-    ? `&fb=${encodeGatewayToken(String(fallbackVideoUrl))}`
+  const fbParam = safeFallbackVideoUrl
+    ? `&fb=${encodeGatewayToken(safeFallbackVideoUrl)}`
     : '';
   const rawUrlBySourceId = new Map<string, string>();
 
@@ -3384,8 +3403,8 @@ async function fetchMovieBoxPlayStreams(
     });
   }
 
-  if (sources.length === 0 && fallbackVideoUrl) {
-    const encFallbackToken = encodeGatewayToken(String(fallbackVideoUrl));
+  if (sources.length === 0 && safeFallbackVideoUrl) {
+    const encFallbackToken = encodeGatewayToken(safeFallbackVideoUrl);
     const proxiedStreamUrl = `/api/mb-stream.mp4?t=${encFallbackToken}`;
     const proxiedDlUrl = `/api/mb-stream.mp4?t=${encFallbackToken}&dl=1&name=${encodeURIComponent(
       `${title.replace(/[^a-zA-Z0-9_-]+/g, '_')}_HD.mp4`
@@ -4518,27 +4537,51 @@ async function startServer() {
     const isAdminApiRoute = req.path.startsWith('/api/admin/');
     const isTelegramRoute = req.path === '/api/telegram/webhook' || req.path.startsWith('/api/telegram/');
     const isDedicatedAuthApi = isUnifiedV1Route || isAdminApiRoute || isTelegramRoute;
+    const isOpenCorsMediaRoute =
+      req.path.startsWith('/api/mb-stream') ||
+      req.path.startsWith('/api/mb-ep-stream') ||
+      req.path.startsWith('/api/mb-subtitle-srt') ||
+      req.path.startsWith('/api/mb-captions') ||
+      req.path.startsWith('/api/ios-hls') ||
+      req.path.startsWith('/api/go') ||
+      req.path === '/_s/i.jpg' ||
+      req.path === '/api/i' ||
+      req.path === '/api/health' ||
+      req.path === '/ping';
 
     if (!isUnifiedV1Route) {
-      const origin = String(req.headers.origin || '');
-      if (
-        origin &&
-        (origin.includes('playlive.zeroo.click') ||
-          origin.includes('zeroo.click') ||
-          origin.includes('chinepulse.71i.site') ||
-          origin.includes('71i.site') ||
-          origin.includes('localhost') ||
-          origin.includes('127.0.0.1') ||
-          origin.includes('.run.app') ||
-          origin.includes('.onrender.com'))
-      ) {
-        res.setHeader('Access-Control-Allow-Origin', origin);
+      if (isOpenCorsMediaRoute) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Range, Authorization, x-api-key, X-App-Package, X-CP-Ts, X-CP-Sig, X-CP-Client'
+        );
+        res.setHeader(
+          'Access-Control-Expose-Headers',
+          'Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition'
+        );
+      } else {
+        const origin = String(req.headers.origin || '');
+        if (
+          origin &&
+          (origin.includes('playlive.zeroo.click') ||
+            origin.includes('zeroo.click') ||
+            origin.includes('chinepulse.71i.site') ||
+            origin.includes('71i.site') ||
+            origin.includes('localhost') ||
+            origin.includes('127.0.0.1') ||
+            origin.includes('.run.app') ||
+            origin.includes('.onrender.com'))
+        ) {
+          res.setHeader('Access-Control-Allow-Origin', origin);
+        }
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, DELETE, OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Range, Authorization, x-api-key, X-App-Package, X-CP-Ts, X-CP-Sig, X-CP-Client'
+        );
       }
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-      res.setHeader(
-        'Access-Control-Allow-Headers',
-        'Content-Type, Range, Authorization, X-CP-Ts, X-CP-Sig, X-CP-Client'
-      );
       if (req.method === 'OPTIONS') {
         res.status(204).end();
         return;
@@ -4652,11 +4695,11 @@ async function startServer() {
         const appPkg = String(req.headers['x-app-package'] || '').trim();
         isLicensedStreamClient = activeApiKeyStore.isValidKeyQuick(streamApiKey, originHost, appPkg);
         if (isLicensedStreamClient) {
-          const reqOrigin = String(req.headers.origin || '').trim();
-          if (reqOrigin && /^https?:\/\//i.test(reqOrigin)) {
-            res.setHeader('Access-Control-Allow-Origin', reqOrigin);
-            res.setHeader('Vary', 'Origin');
-          }
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader(
+            'Access-Control-Expose-Headers',
+            'Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition'
+          );
         }
       }
 
@@ -5296,7 +5339,34 @@ async function startServer() {
     res.redirect(302, target);
   });
 
-  // Shared Virtual Micro-Chunk Stream Pipe (Used by both /api/mb-stream.mp4 AND /api/mb-ep-stream.mp4 with ZERO 302 redirect!)
+  // SSRF Guard: ensure proxied media/subtitle URLs target public http(s) hosts only
+  const isSafePublicHttpUrl = (rawUrl: string): boolean => {
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+      const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      if (
+        !host ||
+        host === 'localhost' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host === '::1' ||
+        /^127\./.test(host) ||
+        /^10\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^169\.254\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+        /^0\./.test(host)
+      ) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // Shared Virtual Micro-Chunk Stream Pipe (Full HTTP 206 Partial Content Range + HLS .m3u8 Rewriting + Universal CORS *)
   const handleMovieBoxVirtualChunkStream = async (
     req: express.Request,
     res: express.Response,
@@ -5305,13 +5375,105 @@ async function startServer() {
     isDownload: boolean,
     rawFilename: string
   ) => {
-    if (!targetUrl || !targetUrl.startsWith('http')) {
-      res.status(400).send('Invalid MovieBox stream token');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type, Authorization, x-api-key, X-App-Package');
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'Content-Length, Content-Range, Accept-Ranges, Content-Type, Content-Disposition'
+    );
+
+    if (!targetUrl || !isSafePublicHttpUrl(targetUrl)) {
+      res.status(400).send('Invalid or unsupported media stream token');
       return;
     }
 
+    const safeFallback = fallbackUrl && isSafePublicHttpUrl(fallbackUrl) ? fallbackUrl : '';
+    const isMlbdStream = /workers\.dev|r2\.dev|fsldownload|movielinkbd/i.test(targetUrl);
+    const refererCandidates = isMlbdStream
+      ? [
+          { Referer: `${activeMovieLinkBdOrigin}/`, Origin: activeMovieLinkBdOrigin },
+          { Referer: 'https://movielinkbd.at/', Origin: 'https://movielinkbd.at' },
+        ]
+      : [
+          { Referer: 'https://movie-box.co/', Origin: 'https://movie-box.co' },
+          { Referer: 'https://themoviebox.xyz/', Origin: 'https://themoviebox.xyz' },
+          { Referer: 'https://moviebox01.com/', Origin: 'https://moviebox01.com' },
+          { Referer: 'https://moviebox.ph/', Origin: 'https://moviebox.ph' },
+        ];
+
+    // Special HLS (.m3u8) Manifest Proxy with automatic segment URL rewriting so Web HLS.js + ExoPlayer work with ZERO CORS/Referer errors!
+    if (/\.m3u8(\?|$)/i.test(targetUrl) && !isDownload) {
+      try {
+        let m3u8Text = '';
+        let resolvedBaseUrl = targetUrl;
+        for (const cand of refererCandidates) {
+          try {
+            const r = await fetch(targetUrl, {
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                Accept: '*/*',
+                ...cand,
+              },
+              signal: AbortSignal.timeout(8000),
+            });
+            if (r.ok) {
+              resolvedBaseUrl = r.url || targetUrl;
+              m3u8Text = await r.text();
+              if (m3u8Text.includes('#EXTM3U')) break;
+            }
+          } catch {
+            // try next referer
+          }
+        }
+        if (!m3u8Text || !m3u8Text.includes('#EXTM3U')) {
+          res.status(502).send('Upstream HLS playlist unavailable');
+          return;
+        }
+        const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+        const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+        const proxyOrigin = host ? `${proto}://${host}` : '';
+        const apiKeyParam = String(req.query.api_key || req.query.apiKey || '').trim();
+        const keySuffix = apiKeyParam ? `&api_key=${encodeURIComponent(apiKeyParam)}` : '';
+        const rewriteSegUrl = (rawLine: string): string => {
+          const abs = new URL(rawLine, resolvedBaseUrl).toString();
+          return `${proxyOrigin}/api/mb-stream?t=${encodeGatewayToken(abs)}${keySuffix}`;
+        };
+        const rewritten = m3u8Text
+          .split(/\r?\n/)
+          .map((line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return line;
+            if (trimmed.startsWith('#')) {
+              return trimmed.replace(/URI="([^"]+)"/gi, (_m, uri) => {
+                try {
+                  return `URI="${rewriteSegUrl(uri)}"`;
+                } catch {
+                  return `URI="${uri}"`;
+                }
+              });
+            }
+            try {
+              return rewriteSegUrl(trimmed);
+            } catch {
+              return line;
+            }
+          })
+          .join('\n');
+        res.status(200);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(rewritten);
+        return;
+      } catch {
+        res.status(502).send('Failed to proxy HLS playlist');
+        return;
+      }
+    }
+
     // Virtual Stream Window Sizes:
-    // 4MB startup burst + 6MB rolling window delivers instant TTFB through proxy and fast seeking!
+    // 4MB startup burst + 6MB rolling window delivers instant TTFB through proxy and full HTTP 206 Range seeking!
     const INITIAL_BURST_CHUNK_BYTES = 4 * 1024 * 1024;
     const PLAYBACK_MICRO_CHUNK_BYTES = 6 * 1024 * 1024;
 
@@ -5325,11 +5487,10 @@ async function startServer() {
       }
     }
 
-    // 1. Check Virtual Micro-Chunk RAM Cache (Only serve from RAM if the client requested an explicit range that fits inside ramHit.buf, or if probing the tail atom)
+    // 1. Check Virtual Micro-Chunk RAM Cache (Serve explicit small header range probes instantly with 206 + CORS *)
     if (!isDownload && req.method !== 'HEAD') {
       const ramHit = mbStartupChunkCache.get(targetUrl);
       if (ramHit && ramHit.expiresAt > Date.now()) {
-        // Case A: Explicit bounded range that fits completely within our cached front header
         if (
           !Number.isNaN(requestedEnd) &&
           requestedStart < ramHit.buf.length &&
@@ -5354,22 +5515,26 @@ async function startServer() {
     }
 
     const forwardHeaders: Record<string, string> = {
-      'User-Agent': 'okhttp/4.12.0',
-      Referer: 'https://moviebox.ph/',
-      Origin: 'https://moviebox.ph',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       Accept: '*/*',
     };
 
     const chunkCap =
       requestedStart === 0 ? INITIAL_BURST_CHUNK_BYTES : PLAYBACK_MICRO_CHUNK_BYTES;
 
-    if (req.headers.range && !isDownload) {
+    if (req.method === 'HEAD') {
+      if (req.headers.range) {
+        forwardHeaders.Range = String(req.headers.range);
+      }
+    } else if (req.headers.range && !isDownload) {
+      // Honor explicit bounded ranges from ExoPlayer/Browser exactly, or cap open-ended ranges for smooth chunking
       const cappedEnd =
         !Number.isNaN(requestedEnd) && requestedEnd >= requestedStart
-          ? Math.min(requestedEnd, requestedStart + chunkCap - 1)
+          ? requestedEnd
           : requestedStart + chunkCap - 1;
       forwardHeaders.Range = `bytes=${requestedStart}-${cappedEnd}`;
-    } else if (!req.headers.range && !isDownload && req.method !== 'HEAD') {
+    } else if (!req.headers.range && !isDownload) {
       forwardHeaders.Range = `bytes=0-${chunkCap - 1}`;
     } else if (req.headers.range) {
       forwardHeaders.Range = String(req.headers.range);
@@ -5377,24 +5542,13 @@ async function startServer() {
 
     try {
       let upstream: http.IncomingMessage | null = null;
-      const isMlbdStream = /workers\.dev|r2\.dev|fsldownload|movielinkbd/i.test(targetUrl);
-      const refererCandidates = isMlbdStream
-        ? [
-            { Referer: `${activeMovieLinkBdOrigin}/`, Origin: activeMovieLinkBdOrigin },
-            { Referer: 'https://movielinkbd.at/', Origin: 'https://movielinkbd.at' },
-          ]
-        : [
-            { Referer: 'https://moviebox.ph/', Origin: 'https://moviebox.ph' },
-            { Referer: 'https://movie-box.co/', Origin: 'https://movie-box.co' },
-            { Referer: 'https://movieboxhd.net/', Origin: 'https://movieboxhd.net' },
-          ];
       for (let attempt = 0; attempt < refererCandidates.length; attempt++) {
         try {
           const candidateRes = await openMovieBoxCdnStream(
             targetUrl,
             req.method === 'HEAD' ? 'HEAD' : 'GET',
             { ...forwardHeaders, ...refererCandidates[attempt] },
-            5000
+            7000
           );
           if (candidateRes.statusCode === 200 || candidateRes.statusCode === 206) {
             upstream = candidateRes;
@@ -5409,21 +5563,21 @@ async function startServer() {
 
       if (
         (!upstream || (upstream.statusCode !== 200 && upstream.statusCode !== 206)) &&
-        fallbackUrl &&
-        fallbackUrl.startsWith('http')
+        safeFallback
       ) {
         try {
           const fbHeaders: Record<string, string> = {
             'User-Agent': forwardHeaders['User-Agent'],
-            Referer: 'https://moviebox.ph/',
+            Referer: 'https://movie-box.co/',
+            Origin: 'https://movie-box.co',
             Accept: '*/*',
           };
           if (forwardHeaders.Range) fbHeaders.Range = forwardHeaders.Range;
           const fbRes = await openMovieBoxCdnStream(
-            fallbackUrl,
+            safeFallback,
             req.method === 'HEAD' ? 'HEAD' : 'GET',
             fbHeaders,
-            5000
+            7000
           );
           if (fbRes.statusCode === 200 || fbRes.statusCode === 206) {
             upstream = fbRes;
@@ -5438,7 +5592,7 @@ async function startServer() {
       if (!upstream || (upstream.statusCode !== 200 && upstream.statusCode !== 206)) {
         res
           .status(upstream?.statusCode || 502)
-          .send(`MovieBox CDN upstream returned ${upstream?.statusCode || 502}`);
+          .send(`Upstream media CDN returned ${upstream?.statusCode || 502}`);
         return;
       }
 
@@ -5452,7 +5606,7 @@ async function startServer() {
       const contentRange = String(upstream.headers['content-range'] || '');
       const contentLength = upstream.headers['content-length'];
 
-      res.status(upstream.statusCode || 206);
+      res.status(upstream.statusCode || (req.headers.range ? 206 : 200));
       res.setHeader('Content-Type', contentType);
       res.setHeader('Accept-Ranges', String(upstream.headers['accept-ranges'] || 'bytes'));
       res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -5823,19 +5977,42 @@ async function startServer() {
   });
 
   app.get('/api/mb-subtitle-srt', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Type');
+
     const tokenParam = String(req.query.t || '').trim();
+    const wantVtt = String(req.query.format || '').trim().toLowerCase() === 'vtt';
     const rawUrl = tokenParam
       ? decodeGatewayToken(tokenParam)
       : String(req.query.url || '').trim();
-    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+    if (!rawUrl || !isSafePublicHttpUrl(rawUrl)) {
       res.status(400).send('');
       return;
     }
+
+    const formatSubOutput = (rawText: string): { contentType: string; body: string } => {
+      if (!wantVtt) {
+        return { contentType: 'text/plain; charset=utf-8', body: rawText };
+      }
+      const trimmed = rawText.replace(/^\uFEFF/, '').trim();
+      if (/^WEBVTT/i.test(trimmed)) {
+        return { contentType: 'text/vtt; charset=utf-8', body: trimmed };
+      }
+      const vttBody =
+        'WEBVTT\n\n' +
+        trimmed
+          .replace(/\r\n/g, '\n')
+          .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2 --> $3.$4');
+      return { contentType: 'text/vtt; charset=utf-8', body: vttBody };
+    };
+
     const cached = mbSrtTextCache.get(rawUrl);
     if (cached && cached.expiresAt > Date.now()) {
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      const out = formatSubOutput(cached.text);
+      res.setHeader('Content-Type', out.contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(cached.text);
+      res.send(out.body);
       return;
     }
     try {
@@ -5843,10 +6020,10 @@ async function startServer() {
         headers: {
           Accept: '*/*',
           'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
           Referer: 'https://movie-box.co/',
         },
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(5000),
       });
       if (!r.ok) {
         res.status(r.status).send('');
@@ -5857,9 +6034,10 @@ async function startServer() {
         pruneCacheMap(mbSrtTextCache, 150);
         mbSrtTextCache.set(rawUrl, { text, expiresAt: Date.now() + 60 * 60_000 });
       }
-      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      const out = formatSubOutput(text);
+      res.setHeader('Content-Type', out.contentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(text);
+      res.send(out.body);
     } catch {
       res.status(502).send('');
     }
@@ -5908,11 +6086,12 @@ async function startServer() {
       storeDetailInCaches(mbPath, det, Date.now() + 12 * 60_000);
       return det;
     },
-    fetchMbPlayStreams: (subjectId, detailPath, se, ep, title, lang, cookieHeader) =>
-      fetchMovieBoxPlayStreams(subjectId, detailPath, se, ep, title, lang, cookieHeader),
+    fetchMbPlayStreams: (subjectId, detailPath, se, ep, title, lang, _cookieHeader) =>
+      fetchMovieBoxPlayStreams(subjectId, detailPath, se, ep, title, lang, ''),
     resolveImdbId: (title, year, isSeries) => resolveImdbIdForTitle(title, year, isSeries),
     buildEmbedBackups: (imdbId, se, ep, title, lang) => buildEmbedBackupSources(imdbId, se, ep, title, lang),
     normalizeCards: (items) => normalizeMovieCardList(items),
+    encodeGatewayUrl: (rawUrl: string) => encodeGatewayToken(rawUrl),
     decodeGatewayUrl: (maybeProxiedUrl: string) => {
       try {
         if (!maybeProxiedUrl || /^https?:\/\//i.test(maybeProxiedUrl)) return maybeProxiedUrl;
@@ -6869,15 +7048,20 @@ async function startServer() {
     }, 15 * 60_000).unref();
     setInterval(syncLiveCategories, 300_000).unref();
 
-    // Automatic Keep-Alive Self-Ping
-    const externalUrl = (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || '').replace(/\/+$/, '');
+    // Automatic Keep-Alive Self-Ping (every 8 minutes when external URL is configured)
+    const externalUrl = (
+      process.env.KEEP_ALIVE_URL ||
+      process.env.RENDER_EXTERNAL_URL ||
+      process.env.APP_URL ||
+      ''
+    ).replace(/\/+$/, '');
     if (externalUrl && externalUrl.startsWith('http')) {
       setInterval(() => {
-        fetch(`${externalUrl}/api/health`, {
+        fetch(`${externalUrl}/ping`, {
           headers: { 'User-Agent': 'CinePulse-KeepAlive/1.0' },
           signal: AbortSignal.timeout(8000),
         }).catch(() => {});
-      }, 10 * 60 * 1000).unref();
+      }, 8 * 60 * 1000).unref();
     }
   });
 }
