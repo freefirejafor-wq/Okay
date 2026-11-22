@@ -2066,22 +2066,43 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
 
   const task = (async (): Promise<MovieBoxHomePayload> => {
     try {
-      const [ssrHtml] = await Promise.all([
-        fetch(`${MOVIEBOX_ORIGIN}/`, {
+      const [mbApiHomeJson, ssrHtmlFallback] = await Promise.all([
+        fetch(`${MOVIEBOX_FALLBACK_API_ORIGIN}/wefeed-h5api-bff/home?host=movie-box.co`, {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            Referer: 'https://movie-box.co/',
+            'X-Client-Info': JSON.stringify({ timezone: 'Asia/Dhaka' }),
+            'X-Request-Lang': 'en',
+          },
+          signal: AbortSignal.timeout(5000),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        getMovieBoxBearerToken().catch(() => ''),
+      ]);
+
+      let ssrOps: any[] = Array.isArray((mbApiHomeJson as any)?.data?.operatingList)
+        ? (mbApiHomeJson as any).data.operatingList
+        : [];
+
+      // Only fall back to moviebox.ph SSR if h5-api operatingList failed
+      if (ssrOps.length === 0) {
+        const ssrHtml = await fetch(`${MOVIEBOX_ORIGIN}/`, {
           headers: {
             'User-Agent':
               'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
             Accept: 'text/html,application/xhtml+xml',
             'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8,hi;q=0.7',
           },
-          signal: AbortSignal.timeout(5500),
+          signal: AbortSignal.timeout(5000),
         })
           .then((r) => (r.ok ? r.text() : ''))
-          .catch(() => ''),
-        getMovieBoxBearerToken().catch(() => ''),
-      ]);
-
-      const ssrOps = ssrHtml ? extractMovieBoxNuxtOperatingList(ssrHtml) : [];
+          .catch(() => '');
+        ssrOps = ssrHtml ? extractMovieBoxNuxtOperatingList(ssrHtml) : [];
+      }
+      void ssrHtmlFallback;
       const banners: MovieCardItem[] = [];
       const seenBannerIds = new Set<string>();
       const comingSoon: MovieBoxComingSoonItem[] = [];
@@ -2149,7 +2170,11 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
           return true;
         }
         if (/\bnollywood\b/i.test(genre)) return true;
-        if (/\b(?:get\s+free\s+premium|download\s+app|vip\s+pass|tyler\s*perry|kwa\s*baba|jenifa|nollywood|the\s+gospel\s+of\s+christmas)\b/i.test(cardTitle)) {
+        if (
+          /\b(?:get\s+free\s+premium|download\s+app|vip\s+pass|tyler\s*perry|kwa\s*baba|jenifa|nollywood|the\s+gospel\s+of\s+christmas)\b|\[tagalog\]/i.test(
+            cardTitle
+          )
+        ) {
           return true;
         }
         return false;
@@ -2162,7 +2187,8 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
         if (opType === 'BANNER' && Array.isArray(op?.banner?.items)) {
           for (let idx = 0; idx < op.banner.items.length; idx++) {
             const raw = op.banner.items[idx];
-            const rawSubj = raw?.subject || raw;
+            const hasRealSubj = Boolean(raw?.subject && typeof raw.subject === 'object');
+            const rawSubj = hasRealSubj ? raw.subject : raw;
             const sid = String(rawSubj?.subjectId || raw?.subjectId || '').trim();
             if (!sid || sid === '0' || seenBannerIds.has(sid)) continue;
             const bTitle = String(rawSubj?.title || raw?.title || '').trim();
@@ -2220,7 +2246,7 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
           const shelfKey = opTitle.toLowerCase().replace(/\bthe\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
           if (
             seenShelfIds.has(shelfKey) ||
-            /nollywood|ghallywood|black\s*shows|bet\+|banner_africa|\bafrica(?:n)?\b|swahili|yoruba|hausa|bl\s*story|bl\s*series|girls\s*love|sport|football|cricket|mango|manga/i.test(
+            /nollywood|ghallywood|black\s*shows|bet\+|banner_africa|\bafrica(?:n)?\b|swahili|yoruba|hausa|filipino|tagalog|patok\s*na|bl\s*story|bl\s*series|girls'?[\s]*love|sport|football|cricket|mango|manga/i.test(
               opTitle.toLowerCase()
             )
           ) {
@@ -2324,47 +2350,72 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
       ];
 
       const missingRegional = regionalCuratedSpecs.filter((sp) => !seenShelfIds.has(sp.key));
-      if (missingRegional.length > 0) {
-        const regSettled = await Promise.allSettled(
-          missingRegional.map((sp) => fetchMovieBoxCatalog(sp.path, 1, ''))
-        );
-        for (let i = 0; i < missingRegional.length; i++) {
-          const sp = missingRegional[i];
-          const r = regSettled[i];
-          if (r.status === 'fulfilled' && r.value.items.length > 0) {
-            seenShelfIds.add(sp.key);
-            shelves.push({
-              id: `mb-shelf-${sp.key.replace(/[^a-z0-9]+/g, '-')}`,
-              title: sp.title,
-              bnTitle: sp.bnTitle,
-              categoryPath: sp.categoryPath,
-              badge: sp.badge,
-              items: r.value.items.slice(0, 18),
-            });
-            // Append top South Asian / Bengali hits after official MovieBox wide banners
-            for (const bCard of r.value.items.slice(0, 2)) {
-              if (!seenBannerIds.has(bCard.id)) {
-                seenBannerIds.add(bCard.id);
-                banners.push(bCard);
-              }
-            }
-          }
+      const [regSettled, mlbdBanglaRes, mlbdLatestRes] = await Promise.all([
+        missingRegional.length > 0
+          ? Promise.allSettled(missingRegional.map((sp) => fetchMovieBoxCatalog(sp.path, 1, '')))
+          : Promise.resolve([]),
+        Promise.race([
+          fetchMovieLinkBdCatalog('/language/bangla', 1, ''),
+          new Promise<{ items: MovieCardItem[]; maxPage: number }>((resolve) =>
+            setTimeout(() => resolve({ items: [], maxPage: 1 }), 4500)
+          ),
+        ]).catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 })),
+        Promise.race([
+          fetchMovieLinkBdCatalog('/', 1, ''),
+          new Promise<{ items: MovieCardItem[]; maxPage: number }>((resolve) =>
+            setTimeout(() => resolve({ items: [], maxPage: 1 }), 4500)
+          ),
+        ]).catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 })),
+      ]);
+
+      for (let i = 0; i < missingRegional.length; i++) {
+        const sp = missingRegional[i];
+        const r = regSettled[i];
+        const mbList = r && r.status === 'fulfilled' ? r.value.items : [];
+        const combinedItems =
+          sp.key === 'trending bengali movies' && mlbdBanglaRes.items.length > 0
+            ? mergeCatalogItems(mbList, mlbdBanglaRes.items, true).slice(0, 18)
+            : mbList.slice(0, 18);
+        if (combinedItems.length > 0) {
+          seenShelfIds.add(sp.key);
+          shelves.push({
+            id: `mb-shelf-${sp.key.replace(/[^a-z0-9]+/g, '-')}`,
+            title: sp.title,
+            bnTitle: sp.bnTitle,
+            categoryPath: sp.categoryPath,
+            badge: sp.badge,
+            items: combinedItems,
+          });
         }
       }
 
-      // Prioritize South Asian & Bengali shelves near the top for our users while keeping MovieBox's authentic order
+      if (mlbdLatestRes.items.length > 0 && !seenShelfIds.has('bangla & south asia latest')) {
+        seenShelfIds.add('bangla & south asia latest');
+        shelves.push({
+          id: 'mlbd-shelf-latest-uploads',
+          title: 'Latest Bangla & Hindi Uploads',
+          bnTitle: 'নতুন বাংলা, চর্কি ও হিন্দি রিলিজ',
+          categoryPath: '/new-uploads',
+          badge: 'NEW UPLOAD',
+          items: mlbdLatestRes.items.slice(0, 18),
+        });
+      }
+
+      // Preserve MovieBox's authentic homepage order (Popular Series & Popular Movie first, then Regional & Genres)
       const priorityOrder = [
+        'popular series',
+        'popular movie',
         'trending bengali movies',
+        'latest bangla & hindi uploads',
         'bollywood movie',
         'south indian',
         'trending in indian cinema',
         'trending drama',
-        'popular series',
         'trending movie',
-        'popular movie',
         'hollywood movie',
-        '🔥hot short tv',
+        'epic fantasy',
         'k-drama',
+        'c-drama',
         'asian drama',
         'anime in hindi',
         'anime',
@@ -5446,7 +5497,7 @@ async function startServer() {
         Promise.race([
           fetchMovieLinkBdCatalog('/', 1, q),
           new Promise<{ items: MovieCardItem[]; maxPage: number }>((resolve) =>
-            setTimeout(() => resolve({ items: [], maxPage: 1 }), 2500)
+            setTimeout(() => resolve({ items: [], maxPage: 1 }), 5500)
           ),
         ]),
       ]);
@@ -5525,7 +5576,7 @@ async function startServer() {
       const mlbdTask = Promise.race([
         fetchMovieLinkBdCatalog(upstreamBasePath, page, search),
         new Promise<{ items: MovieCardItem[]; maxPage: number }>((resolve) =>
-          setTimeout(() => resolve({ items: [], maxPage: 1 }), 3500)
+          setTimeout(() => resolve({ items: [], maxPage: 1 }), search ? 7000 : 5500)
         ),
       ]);
 
@@ -6092,8 +6143,8 @@ async function startServer() {
         }
       });
 
-      const contentType = String(upstream.headers['content-type'] || 'video/mp4');
-      if (!isDownload && /text\/html|application\/xhtml/i.test(contentType)) {
+      const rawContentType = String(upstream.headers['content-type'] || 'video/mp4');
+      if (!isDownload && /text\/html|application\/xhtml/i.test(rawContentType)) {
         upstream.destroy();
         res.status(422).json({
           ok: false,
@@ -6101,6 +6152,10 @@ async function startServer() {
         });
         return;
       }
+      // Browsers (Chrome/Edge/Android/Firefox) reject video/x-matroska in <video>,
+      // but decode H.264+AAC MKV natively via their Matroska/WebM demuxer when served as video/webm!
+      const isMkvStream = /matroska|octet-stream/i.test(rawContentType) || /\.mkv(\?|$)/i.test(targetUrl);
+      const contentType = !isDownload && isMkvStream ? 'video/webm' : rawContentType;
       const contentRange = String(upstream.headers['content-range'] || '');
       const contentLength = upstream.headers['content-length'];
 
@@ -6116,10 +6171,9 @@ async function startServer() {
         res.setHeader('Content-Range', contentRange);
       }
       if (isDownload) {
-        res.setHeader(
-          'Content-Disposition',
-          `attachment; filename="${rawFilename.endsWith('.mp4') ? rawFilename : `${rawFilename}.mp4`}"`
-        );
+        const dlExt = isMkvStream ? '.mkv' : '.mp4';
+        const dlFile = /\.(mp4|mkv)$/i.test(rawFilename) ? rawFilename : `${rawFilename}${dlExt}`;
+        res.setHeader('Content-Disposition', `attachment; filename="${dlFile}"`);
       }
 
       if (req.method === 'HEAD') {
@@ -6223,26 +6277,9 @@ async function startServer() {
 
     try {
       let playRes = await fetchMovieBoxPlayStreams(subjectId, detailPath, se, ep, title, lang, '');
-      if (playRes.sources.length === 0 && se > 1) {
-        const fbPrevEp =
-          ep > 1
-            ? await fetchMovieBoxPlayStreams(subjectId, detailPath, se, ep - 1, title, lang, '')
-            : { sources: [], buttons: [] };
-        if (fbPrevEp.sources.length > 0) {
-          playRes = fbPrevEp;
-        } else {
-          const fbSe1 = await fetchMovieBoxPlayStreams(subjectId, detailPath, 1, ep, title, lang, '');
-          if (fbSe1.sources.length > 0) {
-            playRes = fbSe1;
-          }
-        }
-      }
-      if (playRes.sources.length === 0 && (se !== 0 || ep !== 0)) {
-        const fbMovie = await fetchMovieBoxPlayStreams(subjectId, detailPath, 0, 0, title, lang, '');
-        if (fbMovie.sources.length > 0) {
-          playRes = fbMovie;
-        }
-      } else if (playRes.sources.length === 0 && se === 0 && ep === 0) {
+      // Only auto-detect S01E01 when neither season nor episode was specified (se=0 & ep=0);
+      // never silently substitute another episode or season when a specific se/ep was requested!
+      if (playRes.sources.length === 0 && se === 0 && ep === 0) {
         const fbEp1 = await fetchMovieBoxPlayStreams(subjectId, detailPath, 1, 1, title, lang, '');
         if (fbEp1.sources.length > 0) {
           playRes = fbEp1;

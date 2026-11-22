@@ -1608,10 +1608,12 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   // Only enable MKV Client-Side Remuxer when Apple WebKit actually plays a raw MKV file (never on native MP4!)
   useEffect(() => {
     const rawUrl = activeSource?.url || '';
+    const isExplicitMkv = activeSource?.type === 'mkv' || /\.mkv(\?|$)/i.test(rawUrl);
     const isAlreadyNativeMp4 =
-      /\.(mp4|m4v|m3u8)(\?|$)/i.test(rawUrl) ||
-      /\/_s\/v\.mp4|\/api\/mb-stream|\/api\/mb-ep-stream/i.test(rawUrl) ||
-      activeSource?.type === 'mp4';
+      !isExplicitMkv &&
+      (/\.(mp4|m4v|m3u8)(\?|$)/i.test(rawUrl) ||
+        /\/_s\/v\.mp4|\/api\/mb-stream|\/api\/mb-ep-stream/i.test(rawUrl) ||
+        activeSource?.type === 'mp4');
     const shouldUseMkvBridge = isAppleWebKitDevice() && Boolean(rawUrl) && !isAlreadyNativeMp4 && !isEmbedSource;
     setUseHlsBridge(shouldUseMkvBridge);
   }, [activeSource?.url, activeSource?.type, isEmbedSource]);
@@ -1619,10 +1621,12 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   // Client-Side In-Browser Turbo Micro-Chunk MKV-to-MP4 Engine (700KB Instant Start + 650KB Exact Cues Seek)
   useEffect(() => {
     const rawUrl = activeSource?.url || '';
+    const isExplicitMkv = activeSource?.type === 'mkv' || /\.mkv(\?|$)/i.test(rawUrl);
     const isAlreadyNativeMp4 =
-      /\.(mp4|m4v|m3u8)(\?|$)/i.test(rawUrl) ||
-      /\/_s\/v\.mp4|\/api\/mb-stream|\/api\/mb-ep-stream/i.test(rawUrl) ||
-      activeSource?.type === 'mp4';
+      !isExplicitMkv &&
+      (/\.(mp4|m4v|m3u8)(\?|$)/i.test(rawUrl) ||
+        /\/_s\/v\.mp4|\/api\/mb-stream|\/api\/mb-ep-stream/i.test(rawUrl) ||
+        activeSource?.type === 'mp4');
 
     if (!useHlsBridge || !rawUrl || isAlreadyNativeMp4 || isEmbedSource) {
       if (iosControllerRef.current) {
