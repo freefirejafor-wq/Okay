@@ -576,6 +576,7 @@ async function fetchFromMirrors(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const url = `${node.origin}${cleanPath}`;
+      const isExplicitAdultPath = /\/(?:adult18plus|18plus|category\/18plus)(?:\/|\?|$)/i.test(cleanPath);
       const res = await fetch(url, {
         signal: controller.signal,
         headers: {
@@ -583,7 +584,7 @@ async function fetchFromMirrors(
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8',
-          Cookie: 'mlbd_show18=1; hide18On=false',
+          Cookie: isExplicitAdultPath ? 'mlbd_show18=1; hide18On=false' : 'mlbd_show18=0; hide18On=true',
           Referer: `${node.origin}/`,
         },
       });
@@ -688,10 +689,8 @@ function parseMovieCards(html: string): { items: MovieCardItem[]; maxPage: numbe
     const titleKey = getCanonicalTitleKey(title);
     if (titleKey && seenPaths.has(`title::${titleKey}`)) continue;
 
-    const posterMatch =
-      chunk.match(/data-src=["'](https?:\/\/[^"']+)["']/i) ||
-      chunk.match(/src=["'](https?:\/\/[^"']+)["']/i);
-    const poster = posterMatch ? posterMatch[1].trim() : '';
+    const cardImgTag = (chunk.match(/<img\b[^>]*>/i) || [])[0] || '';
+    const poster = extractRealImgSrc(cardImgTag);
     const posterKey = poster ? poster.toLowerCase().split('?')[0].trim() : '';
     if (posterKey && seenPaths.has(`poster::${posterKey}`)) continue;
 
@@ -725,7 +724,10 @@ function parseMovieCards(html: string): { items: MovieCardItem[]; maxPage: numbe
     const isAdult =
       chunk.includes('data-18="1"') ||
       itemPath.includes('18plus') ||
-      cleanedTime.episodePill.toUpperCase().includes('18+');
+      cleanedTime.episodePill.toUpperCase().includes('18+') ||
+      /\b(?:18\+|ullu|kooku|altbalaji|fliz|hotshots|uncut\s*18|erotic|softcore|xxx|porn|kamakatha|bhabhi\s*uncut|desix)\b/i.test(
+        title
+      );
 
     let typeBadge: 'MOVIE' | 'SERIES' | 'ANIME' | 'DRAMA' = 'MOVIE';
     if (itemPath.includes('/anime/')) typeBadge = 'ANIME';
@@ -774,6 +776,288 @@ function parseMovieCards(html: string): { items: MovieCardItem[]; maxPage: numbe
   return { items, maxPage };
 }
 
+function isPlaceholderPosterUrl(url: string): boolean {
+  if (!url) return true;
+  const low = url.trim().toLowerCase();
+  return (
+    !low.startsWith('http://') && !low.startsWith('https://') ||
+    low.includes('mlbd_load.svg') ||
+    low.includes('/images/load') ||
+    low.includes('placeholder.svg') ||
+    low.endsWith('/loading.svg') ||
+    low.endsWith('/loading.gif')
+  );
+}
+
+function extractRealImgSrc(imgTagHtml: string): string {
+  if (!imgTagHtml) return '';
+  // Strip inline event handlers like onerror="this.src='...mlbd_load.svg'" before extracting attributes
+  const withoutHandlers = imgTagHtml.replace(/\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+  const candidates: string[] = [];
+  const dataSrc = withoutHandlers.match(/\bdata-(?:lazy-)?src\s*=\s*["'](https?:\/\/[^"']+)["']/i);
+  if (dataSrc?.[1]) candidates.push(dataSrc[1].trim());
+  const dataOrig = withoutHandlers.match(/\bdata-original\s*=\s*["'](https?:\/\/[^"']+)["']/i);
+  if (dataOrig?.[1]) candidates.push(dataOrig[1].trim());
+  const plainSrc = withoutHandlers.match(/(?<![.\w-])src\s*=\s*["'](https?:\/\/[^"']+)["']/i);
+  if (plainSrc?.[1]) candidates.push(plainSrc[1].trim());
+  for (const url of candidates) {
+    if (!isPlaceholderPosterUrl(url)) return url;
+  }
+  return '';
+}
+
+interface MlbdFslResolvedMedia {
+  directUrl: string;
+  contentType: string;
+  filename: string;
+  isArchive: boolean;
+  resolvedAt: number;
+}
+
+const mlbdFslResolveCache = new Map<string, { data: MlbdFslResolvedMedia | null; expiresAt: number }>();
+
+function isAllowedMlbdFileUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    let activeHost = '';
+    try {
+      activeHost = new URL(activeMovieLinkBdOrigin).hostname.toLowerCase();
+    } catch {
+      activeHost = '';
+    }
+    const isMlbdHost =
+      (activeHost && host === activeHost) ||
+      host === 'movielinkbd.at' ||
+      host.endsWith('.movielinkbd.at') ||
+      host === 'movielinkbd.com' ||
+      host.endsWith('.movielinkbd.com') ||
+      host === 'movielinkbd.one' ||
+      host.endsWith('.movielinkbd.one') ||
+      host === 'movielinkbd.work' ||
+      host.endsWith('.movielinkbd.work') ||
+      host === 'movielinkbd.shop' ||
+      host.endsWith('.movielinkbd.shop');
+    return isMlbdHost && u.pathname.startsWith('/file/');
+  } catch {
+    return false;
+  }
+}
+
+function isSafeResolvedVideoHostUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    if (
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h === '::1' ||
+      h.startsWith('10.') ||
+      h.startsWith('192.168.') ||
+      h.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveMovieLinkBdFslDirectUrl(
+  fileUrl: string,
+  refererPath = '/'
+): Promise<MlbdFslResolvedMedia | null> {
+  if (!fileUrl || !isAllowedMlbdFileUrl(fileUrl)) return null;
+
+  const cacheHit = mlbdFslResolveCache.get(fileUrl);
+  if (cacheHit && cacheHit.expiresAt > Date.now()) {
+    return cacheHit.data;
+  }
+
+  const ua =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  try {
+    const parsedFile = new URL(fileUrl);
+    const origin = parsedFile.origin;
+    const cleanRef = refererPath.startsWith('http')
+      ? refererPath
+      : `${origin}${refererPath.startsWith('/') ? refererPath : `/${refererPath}`}`;
+
+    const step1Res = await fetch(fileUrl, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(7000),
+      headers: {
+        'User-Agent': ua,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        Referer: cleanRef,
+      },
+    });
+    if (!step1Res.ok) {
+      pruneCacheMap(mlbdFslResolveCache, 300);
+      mlbdFslResolveCache.set(fileUrl, { data: null, expiresAt: Date.now() + 2 * 60_000 });
+      return null;
+    }
+
+    const getSetCookie1 = (step1Res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+    const cookies: string[] = typeof getSetCookie1 === 'function'
+      ? getSetCookie1.call(step1Res.headers).map((c) => c.split(';')[0])
+      : [];
+    const html1 = await step1Res.text();
+
+    const extractDirectFromHtml = (html: string): string => {
+      const fslDirect = html.match(/https:\/\/(?:fsl\.movielink\.tv|fsldownload\.com)\/d\/[^"'\s<>]+/i);
+      if (fslDirect?.[0] && isSafeResolvedVideoHostUrl(fslDirect[0])) return fslDirect[0];
+      const directMedia = html.match(
+        /https:\/\/[^"'\s<>]+(?:\.mp4|\.mkv|\.m3u8)(?:\?[^"'\s<>]*)?/i
+      );
+      if (directMedia?.[0] && isSafeResolvedVideoHostUrl(directMedia[0])) return directMedia[0];
+      return '';
+    };
+
+    let directUrl = extractDirectFromHtml(html1);
+
+    if (!directUrl) {
+      const fslAnchor = html1.match(
+        /<a[^>]*data-host=["']fsl["'][^>]*href=["']([^"']+)["']|<a[^>]*href=["']([^"']+)["'][^>]*data-host=["']fsl["']/i
+      );
+      const fslHref = (fslAnchor?.[1] || fslAnchor?.[2] || '').trim();
+      if (fslHref) {
+        const fslHopUrl = fslHref.startsWith('http')
+          ? fslHref
+          : `${origin}${fslHref.startsWith('/') ? fslHref : `/${fslHref}`}`;
+        if (isAllowedMlbdFileUrl(fslHopUrl)) {
+          const step2Res = await fetch(fslHopUrl, {
+            redirect: 'follow',
+            signal: AbortSignal.timeout(7000),
+            headers: {
+              'User-Agent': ua,
+              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+              Referer: fileUrl,
+              ...(cookies.length > 0 ? { Cookie: cookies.join('; ') } : {}),
+            },
+          });
+          if (step2Res.ok) {
+            const html2 = await step2Res.text();
+            directUrl = extractDirectFromHtml(html2);
+          }
+        }
+      }
+    }
+
+    if (!directUrl || !isSafeResolvedVideoHostUrl(directUrl)) {
+      pruneCacheMap(mlbdFslResolveCache, 300);
+      mlbdFslResolveCache.set(fileUrl, { data: null, expiresAt: Date.now() + 2 * 60_000 });
+      return null;
+    }
+
+    // Verify with a tiny 1-byte Range probe that upstream serves actual video (not text/html or application/zip)
+    let contentType = 'video/mp4';
+    let filename = '';
+    let isArchive = false;
+    try {
+      const probe = await fetch(directUrl, {
+        redirect: 'follow',
+        signal: AbortSignal.timeout(6000),
+        headers: {
+          'User-Agent': ua,
+          Range: 'bytes=0-15',
+          Referer: `${origin}/`,
+        },
+      });
+      contentType = String(probe.headers.get('content-type') || '').toLowerCase();
+      const cd = String(probe.headers.get('content-disposition') || '');
+      const fnMatch = cd.match(/filename\*=UTF-8''([^;\r\n]+)|filename="?([^";\r\n]+)"?/i);
+      filename = decodeURIComponent(fnMatch?.[1] || fnMatch?.[2] || '').trim();
+      try {
+        await probe.body?.cancel();
+      } catch {
+        // ignore cancel error
+      }
+      if (
+        !probe.ok &&
+        probe.status !== 206
+      ) {
+        pruneCacheMap(mlbdFslResolveCache, 300);
+        mlbdFslResolveCache.set(fileUrl, { data: null, expiresAt: Date.now() + 2 * 60_000 });
+        return null;
+      }
+      if (/text\/html|application\/xhtml/i.test(contentType)) {
+        pruneCacheMap(mlbdFslResolveCache, 300);
+        mlbdFslResolveCache.set(fileUrl, { data: null, expiresAt: Date.now() + 2 * 60_000 });
+        return null;
+      }
+      isArchive =
+        /application\/(?:zip|x-rar|x-7z|gzip|x-tar)/i.test(contentType) ||
+        /\.(?:zip|rar|7z|tar|gz)$/i.test(filename);
+    } catch {
+      // Keep directUrl if probe times out on slow mirror, assuming video unless filename says archive
+    }
+
+    const resolved: MlbdFslResolvedMedia = {
+      directUrl,
+      contentType: contentType || 'video/mp4',
+      filename,
+      isArchive,
+      resolvedAt: Date.now(),
+    };
+    pruneCacheMap(mlbdFslResolveCache, 300);
+    mlbdFslResolveCache.set(fileUrl, { data: resolved, expiresAt: Date.now() + 15 * 60_000 });
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveMovieLinkBdEpisodeDirectSources(
+  sources: StreamSource[],
+  refererPath: string
+): Promise<StreamSource[]> {
+  if (!Array.isArray(sources) || sources.length === 0) return [];
+  const candidates = sources.slice(0, 4);
+  const resolvedList = await Promise.all(
+    candidates.map(async (src): Promise<StreamSource | null> => {
+      let rawCandidate = src.url || '';
+      if (rawCandidate.startsWith('/api/mb-stream')) {
+        try {
+          const parsed = new URL(rawCandidate, 'http://localhost');
+          const tok = parsed.searchParams.get('t') || '';
+          if (tok) rawCandidate = decodeGatewayToken(tok) || rawCandidate;
+        } catch {
+          // keep original
+        }
+      }
+      if (isAllowedMlbdFileUrl(rawCandidate)) {
+        const fsl = await resolveMovieLinkBdFslDirectUrl(rawCandidate, refererPath);
+        if (!fsl || fsl.isArchive || !fsl.directUrl) return null;
+        const isHls = /\.m3u8(\?|$)/i.test(fsl.directUrl) || fsl.contentType.includes('mpegurl');
+        const isMkv = fsl.contentType.includes('matroska') || /\.mkv$/i.test(fsl.filename);
+        return {
+          ...src,
+          url: fsl.directUrl,
+          downloadUrl: fsl.directUrl,
+          type: isHls ? 'hls' : isMkv ? 'mkv' : 'mp4',
+          name: sanitizeBrandText(fsl.filename || src.name || 'CinePulse Direct HD'),
+        };
+      }
+      // Already a direct media URL (non-HTML, non-zip)
+      if (
+        /^https?:\/\//i.test(rawCandidate) &&
+        !rawCandidate.includes('/file/') &&
+        !/\.(?:zip|rar|7z)(\?|$)/i.test(rawCandidate)
+      ) {
+        return { ...src, url: rawCandidate };
+      }
+      return null;
+    })
+  );
+  return resolvedList.filter((s): s is StreamSource => s !== null);
+}
+
 function parseMovieDetail(html: string, itemPath: string, origin: string): MovieDetailData {
   let inlineData: any = null;
   const playerScriptMatch = html.match(
@@ -793,22 +1077,34 @@ function parseMovieDetail(html: string, itemPath: string, origin: string): Movie
   }
 
   const downloadButtons: DirectDownloadButton[] = [];
-  const dlRegex = /<a[^>]*data-dl=["']([^"']+)["'][^>]*data-ds=["']([^"']+)["'][^>]*data-dr=["'](\d+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const topDownloadButtonsRaw: Array<{ label: string; url: string; quality: string; size: string; sig: string }> = [];
+  const dlRegex = /<a\b([^>]*data-dl=["'][^"']+["'][^>]*)>([\s\S]*?)<\/a>/gi;
+  const epSectionStart = html.search(/<section[^>]*id=["']mlbdEpisodeDownloads["']/i);
   for (const match of html.matchAll(dlRegex)) {
-    const decodedHref = decodeMlbdCipher(match[1], match[2], parseInt(match[3], 10) || 300);
-    const label = decodeHtmlEntities(match[4]);
+    const attrs = match[1] || '';
+    const dlVal = (attrs.match(/\bdata-dl=["']([^"']+)["']/i) || [])[1] || '';
+    const dsVal = (attrs.match(/\bdata-ds=["']([^"']+)["']/i) || [])[1] || '';
+    const drVal = (attrs.match(/\bdata-dr=["'](\d+)["']/i) || [])[1] || '300';
+    const sigVal = (attrs.match(/\bdata-mlbd-download-sig=["']([^"']+)["']/i) || [])[1] || '';
+    if (!dlVal || !dsVal) continue;
+    const decodedHref = decodeMlbdCipher(dlVal, dsVal, parseInt(drVal, 10) || 300);
+    const label = decodeHtmlEntities(match[2]);
     if (decodedHref) {
       const fullDlUrl = decodedHref.startsWith('http')
         ? decodedHref
         : `${origin}${decodedHref.startsWith('/') ? '' : '/'}${decodedHref}`;
       const bracketMatch = label.match(/\[(.*?)\]/);
       const parts = bracketMatch ? bracketMatch[1].split('•').map((s) => s.trim()) : [];
-      downloadButtons.push({
+      const btnObj = {
         label: sanitizeBrandText(label || 'High-Speed Direct Download'),
         url: fullDlUrl,
         quality: parts[0] || 'HD',
         size: parts[1] || '',
-      });
+      };
+      downloadButtons.push(btnObj);
+      if (epSectionStart < 0 || (match.index ?? 0) < epSectionStart) {
+        topDownloadButtonsRaw.push({ ...btnObj, sig: sigVal });
+      }
     }
   }
 
@@ -817,10 +1113,17 @@ function parseMovieDetail(html: string, itemPath: string, origin: string): Movie
     decodeHtmlEntities((html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1] || 'Cinema Title');
   const title = sanitizeBrandText(rawTitle);
 
-  const poster =
-    inlineData?.poster ||
-    (html.match(/<div class=["']image-container-view["'][\s\S]*?<img[^>]+src=["'](https?:\/\/[^"']+)["']/i) || [])[1] ||
-    '';
+  const posterContainerMatch = html.match(
+    /<div class=["']image-container-view["'][^>]*>[\s\S]{0,1200}?(<img\b[^>]*>)/i
+  );
+  const ogImageMatch = html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["'](https?:\/\/[^"']+)["']/i) ||
+    html.match(/<meta[^>]*content=["'](https?:\/\/[^"']+)["'][^>]*property=["']og:image["']/i);
+  const inlinePoster = typeof inlineData?.poster === 'string' && !isPlaceholderPosterUrl(inlineData.poster)
+    ? inlineData.poster
+    : '';
+  const containerPoster = posterContainerMatch?.[1] ? extractRealImgSrc(posterContainerMatch[1]) : '';
+  const ogPoster = ogImageMatch?.[1] && !isPlaceholderPosterUrl(ogImageMatch[1]) ? ogImageMatch[1].trim() : '';
+  const poster = inlinePoster || containerPoster || ogPoster || '';
 
   const qualityNote = sanitizeBrandText(
     decodeHtmlEntities(
@@ -852,13 +1155,13 @@ function parseMovieDetail(html: string, itemPath: string, origin: string): Movie
   const youtubeTrailerId = trailerMatch ? trailerMatch[1] : '';
 
   const cast: CastMember[] = [];
-  const castRegex = /<a class=["']mlbd-cast__p["'][^>]+href=["']([^"']+)["'][^>]*>[\s\S]*?<img[^>]+src=["']([^"']+)["'][^>]*>[\s\S]*?<b>([\s\S]*?)<\/b>[\s\S]*?<small>([\s\S]*?)<\/small>/gi;
+  const castRegex = /<a class=["']mlbd-cast__p["'][^>]+href=["']([^"']+)["'][^>]*>[\s\S]*?(<img\b[^>]*>)[\s\S]*?<b>([\s\S]*?)<\/b>[\s\S]*?<small>([\s\S]*?)<\/small>/gi;
   for (const m of html.matchAll(castRegex)) {
     const actorName = decodeHtmlEntities(m[3]);
     if (actorName) {
       cast.push({
         url: `/search?q=${encodeURIComponent(actorName)}`,
-        photo: m[2],
+        photo: extractRealImgSrc(m[2]),
         name: actorName,
         role: decodeHtmlEntities(m[4]),
       });
@@ -1022,7 +1325,7 @@ function parseMovieDetail(html: string, itemPath: string, origin: string): Movie
     };
   };
 
-  const episodes: EpisodeItem[] = Array.isArray(inlineData?.episodes)
+  let episodes: EpisodeItem[] = Array.isArray(inlineData?.episodes)
     ? inlineData.episodes
         .map((ep: any, idx: number) => mapRawEpisode(ep, idx))
         .filter((ep: EpisodeItem) => ep.sources.length > 0)
@@ -1037,16 +1340,157 @@ function parseMovieDetail(html: string, itemPath: string, origin: string): Movie
         })
     : [];
 
-  const screenshots: string[] = Array.isArray(inlineData?.screenshots)
-    ? inlineData.screenshots.map((s: any) => s?.url).filter(Boolean)
+  // Fallback when MovieLinkBD omits mlbdInlinePlayerData: parse ep-card episode blocks or movie direct buttons
+  if (episodes.length === 0) {
+    const isArchiveButton = (labelStr: string, sigStr: string): boolean =>
+      /\.(?:zip|rar|7z)\b|\b(?:zip\s*pack|complete\.?zip|full\s*zip)\b/i.test(`${labelStr} ${sigStr}`);
+
+    const buildMlbdFallbackSource = (
+      btn: { label: string; url: string; quality: string; size: string; sig: string },
+      idPrefix: string,
+      sIdx: number
+    ): StreamSource => {
+      const qNum = inferStreamQuality({ quality_label: btn.quality, name: btn.label });
+      const cleanName = sanitizeBrandText(`${title} - ${btn.quality || `${qNum}p`}${btn.size ? ` (${btn.size})` : ''}`);
+      const slug = cleanName.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'CinePulse-HD';
+      const proxied = `/api/mb-stream.mp4?t=${encodeGatewayToken(btn.url)}&ref=${encodeURIComponent(itemPath)}&name=${encodeURIComponent(slug)}`;
+      const isMkv = /\.mkv\b/i.test(btn.sig);
+      return {
+        id: `${idPrefix}-${qNum}-${sIdx}`,
+        quality: qNum,
+        qualityLabel: btn.quality || `${qNum}p`,
+        audio: language || 'Multi Audio',
+        audioLanguages: [language || 'Original'],
+        provider: `CinePulse Cloud #${sIdx + 1}`,
+        url: proxied,
+        downloadUrl: `${proxied}&dl=1`,
+        type: isMkv ? 'mkv' : 'mp4',
+        name: cleanName,
+      };
+    };
+
+    if (epSectionStart >= 0) {
+      const epSectionHtml = html.slice(epSectionStart);
+      const cardParts = epSectionHtml.split(/<div\s+[^>]*class=["'][^"']*\bep-card\b[^"']*["']/i).slice(1);
+      const parsedEpCards: EpisodeItem[] = [];
+      for (let idx = 0; idx < cardParts.length; idx++) {
+        const block = cardParts[idx].slice(0, 12000);
+        const tagEnd = block.indexOf('>');
+        const cardAttrs = tagEnd >= 0 ? block.slice(0, tagEnd) : '';
+        const cardBody = tagEnd >= 0 ? block.slice(tagEnd + 1) : block;
+
+        const seasonAttr = (cardAttrs.match(/data-season-number=["'](\d+)["']/i) || [])[1];
+        const epNumAttr = (cardAttrs.match(/data-episode-number=["'](\d+)["']/i) || [])[1];
+        const rangeStartAttr = (cardAttrs.match(/data-range-start=["'](\d+)["']/i) || [])[1];
+        const rangeEndAttr = (cardAttrs.match(/data-range-end=["'](\d+)["']/i) || [])[1];
+        const epIdAttr = (cardAttrs.match(/data-player-episode-id=["']([^"']+)["']/i) || [])[1];
+        const cardTitle = decodeHtmlEntities(
+          (cardBody.match(/<h5[^>]*class=["'][^"']*mlbd-episode-title[^"']*["'][^>]*>([\s\S]*?)<\/h5>/i) || [])[1] ||
+            (epNumAttr ? `Episode ${epNumAttr}` : `Episode ${idx + 1}`)
+        );
+
+        const epSources: StreamSource[] = [];
+        let sIdx = 0;
+        for (const m of cardBody.matchAll(dlRegex)) {
+          const attrs = m[1] || '';
+          const dlVal = (attrs.match(/\bdata-dl=["']([^"']+)["']/i) || [])[1] || '';
+          const dsVal = (attrs.match(/\bdata-ds=["']([^"']+)["']/i) || [])[1] || '';
+          const drVal = (attrs.match(/\bdata-dr=["'](\d+)["']/i) || [])[1] || '300';
+          const sigVal = (attrs.match(/\bdata-mlbd-download-sig=["']([^"']+)["']/i) || [])[1] || '';
+          if (!dlVal || !dsVal) continue;
+          const decodedHref = decodeMlbdCipher(dlVal, dsVal, parseInt(drVal, 10) || 300);
+          const btnLabel = decodeHtmlEntities(m[2]);
+          if (!decodedHref || isArchiveButton(btnLabel, sigVal)) continue;
+          const fullUrl = decodedHref.startsWith('http')
+            ? decodedHref
+            : `${origin}${decodedHref.startsWith('/') ? '' : '/'}${decodedHref}`;
+          const bracketMatch = btnLabel.match(/\[(.*?)\]/);
+          const parts = bracketMatch ? bracketMatch[1].split('•').map((s) => s.trim()) : [];
+          epSources.push(
+            buildMlbdFallbackSource(
+              {
+                label: btnLabel,
+                url: fullUrl,
+                quality: parts[0] || 'HD',
+                size: parts[1] || '',
+                sig: sigVal,
+              },
+              `mlbd-ep-${idx + 1}`,
+              sIdx++
+            )
+          );
+        }
+
+        if (epSources.length > 0) {
+          const epNum = epNumAttr ? parseInt(epNumAttr, 10) : idx + 1;
+          parsedEpCards.push({
+            id: epIdAttr || `ep-${idx + 1}`,
+            label: cardTitle,
+            number: epNum,
+            rangeStart: rangeStartAttr ? parseInt(rangeStartAttr, 10) : epNum,
+            rangeEnd: rangeEndAttr ? parseInt(rangeEndAttr, 10) : epNum,
+            season: seasonAttr ? parseInt(seasonAttr, 10) : 1,
+            kind: 'episode',
+            sources: [...epSources].sort((a, b) => scoreSourceForSmoothPlay(b) - scoreSourceForSmoothPlay(a)),
+          });
+        }
+      }
+      if (parsedEpCards.length > 0) {
+        episodes = parsedEpCards.sort((a, b) => {
+          const sA = a.season ?? 0;
+          const sB = b.season ?? 0;
+          if (sA !== sB) return sA - sB;
+          return (a.rangeStart ?? a.number ?? 999999) - (b.rangeStart ?? b.number ?? 999999);
+        });
+      }
+    }
+
+    if (episodes.length === 0 && topDownloadButtonsRaw.length > 0) {
+      // Movie or combined-episode page: use non-zip download buttons as playable streams
+      const isSeriesPath = itemPath.includes('/series/') || /\bS\d+\b/i.test(title);
+      const playableButtons = topDownloadButtonsRaw.filter((b) => {
+        if (isArchiveButton(b.label, b.sig)) return false;
+        // On series pages without ep-cards, skip multi-GB full-season zip buttons labeled just "Download [360p • 1.2 GB]" only if we can't tell; allow combined / single video files
+        return true;
+      });
+      if (playableButtons.length > 0) {
+        const movieSources = playableButtons.map((b, sIdx) =>
+          buildMlbdFallbackSource(b, 'mlbd-main', sIdx)
+        );
+        episodes = [
+          {
+            id: isSeriesPath ? 'ep-1' : 'movie-main',
+            label: isSeriesPath ? 'Episode 1 / Full Stream' : 'Full Movie',
+            number: isSeriesPath ? 1 : null,
+            rangeStart: isSeriesPath ? 1 : null,
+            rangeEnd: isSeriesPath ? 1 : null,
+            season: isSeriesPath ? 1 : null,
+            kind: isSeriesPath ? 'episode' : 'movie',
+            sources: [...movieSources].sort((a, b) => scoreSourceForSmoothPlay(b) - scoreSourceForSmoothPlay(a)),
+          },
+        ];
+      }
+    }
+  }
+
+  let screenshots: string[] = Array.isArray(inlineData?.screenshots)
+    ? inlineData.screenshots
+        .map((s: any) => String(s?.url || '').trim())
+        .filter((u: string) => Boolean(u) && !isPlaceholderPosterUrl(u))
     : [];
+  if (screenshots.length === 0) {
+    const ssTags = html.match(/<img\b[^>]*class=["'][^"']*screenshot-img[^"']*["'][^>]*>/gi) || [];
+    screenshots = ssTags
+      .map((tag) => extractRealImgSrc(tag))
+      .filter((u) => Boolean(u) && !isPlaceholderPosterUrl(u));
+  }
 
   return {
     title,
     url: itemPath,
     poster,
     qualityNote,
-    typeBadge: inlineData?.content_type === 'series' || episodes.length > 1 ? 'SERIES' : 'MOVIE',
+    typeBadge: inlineData?.content_type === 'series' || itemPath.includes('/series/') || episodes.length > 1 ? 'SERIES' : 'MOVIE',
     language,
     quality,
     genre,
@@ -5388,8 +5832,26 @@ async function startServer() {
       return;
     }
 
+    // If token points to a MovieLinkBD /file/... page, transparently resolve it to the real direct video stream URL!
+    let resolvedTargetUrl = targetUrl;
+    if (isAllowedMlbdFileUrl(targetUrl)) {
+      const refPath = String(req.query.ref || '/').trim();
+      const fsl = await resolveMovieLinkBdFslDirectUrl(targetUrl, refPath);
+      if (!fsl || !fsl.directUrl || (fsl.isArchive && !isDownload)) {
+        res.status(422).json({
+          ok: false,
+          error: fsl?.isArchive
+            ? 'This MovieLinkBD link is a downloadable archive (.zip), not a direct playable video stream.'
+            : 'Could not resolve a direct playable video stream from this MovieLinkBD link.',
+        });
+        return;
+      }
+      resolvedTargetUrl = fsl.directUrl;
+    }
+    targetUrl = resolvedTargetUrl;
+
     const safeFallback = fallbackUrl && isSafePublicHttpUrl(fallbackUrl) ? fallbackUrl : '';
-    const isMlbdStream = /workers\.dev|r2\.dev|fsldownload|movielinkbd/i.test(targetUrl);
+    const isMlbdStream = /workers\.dev|r2\.dev|fsldownload|movielinkbd|fsl\.movielink\.tv|movielink\.tv/i.test(targetUrl);
     const refererCandidates = isMlbdStream
       ? [
           { Referer: `${activeMovieLinkBdOrigin}/`, Origin: activeMovieLinkBdOrigin },
@@ -5603,6 +6065,14 @@ async function startServer() {
       });
 
       const contentType = String(upstream.headers['content-type'] || 'video/mp4');
+      if (!isDownload && /text\/html|application\/xhtml/i.test(contentType)) {
+        upstream.destroy();
+        res.status(422).json({
+          ok: false,
+          error: 'Upstream returned an HTML page instead of a playable video stream.',
+        });
+        return;
+      }
       const contentRange = String(upstream.headers['content-range'] || '');
       const contentLength = upstream.headers['content-length'];
 
@@ -6078,6 +6548,8 @@ async function startServer() {
       }
       return null;
     },
+    resolveMlbdDirectStreams: (sources, refererPath) =>
+      resolveMovieLinkBdEpisodeDirectSources(sources, refererPath),
     fetchMbCatalog: (category, page, search) => fetchMovieBoxCatalog(category, page, search),
     fetchMbDetail: async (mbPath) => {
       const cached = findCachedDetailByPathOrTitle(mbPath, '');

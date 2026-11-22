@@ -89,11 +89,63 @@ const MLBD_FILTER_OPTIONS = {
 const MB_RANKING_PRESETS: Record<string, string> = {
   top: '872031290915189720',
   trending: '872031290915189720',
-  movies: '62133389738001440',
-  hollywood: '4771418302981753176',
+  movies: 'filter:movies',
+  hollywood: 'filter:hollywood',
   action: '7269188813871016696',
-  series: '5475136475249497544',
-  anime: '7219449993227633120',
+  series: 'filter:series',
+  anime: 'filter:anime',
+  animation: 'filter:animation',
+  kdrama: 'filter:kdrama',
+  bollywood: 'filter:bollywood',
+};
+
+interface RankingFilterSpec {
+  title: string;
+  body: Record<string, unknown>;
+  mlbdPath: string;
+}
+
+const MB_RANKING_FILTER_SPECS: Record<string, RankingFilterSpec> = {
+  movies: {
+    title: 'Top Movies',
+    body: { channelId: 1, sort: 'Hottest' },
+    mlbdPath: '/type/movies',
+  },
+  hollywood: {
+    title: 'Top Hollywood Movies',
+    body: { channelId: 1, country: 'United States', sort: 'Hottest' },
+    mlbdPath: '/language/english',
+  },
+  series: {
+    title: 'Top TV Series',
+    body: { channelId: 2, sort: 'Hottest' },
+    mlbdPath: '/type/series',
+  },
+  anime: {
+    title: 'Top Anime',
+    body: { channelId: 1006, country: 'Japan', sort: 'Hottest' },
+    mlbdPath: '/anime',
+  },
+  animation: {
+    title: 'Top Animation',
+    body: { channelId: 1006, sort: 'Hottest' },
+    mlbdPath: '/genre/animation',
+  },
+  action: {
+    title: 'Top Action Movies',
+    body: { channelId: 1, genre: 'Action', sort: 'Hottest' },
+    mlbdPath: '/genre/action',
+  },
+  kdrama: {
+    title: 'Top K-Drama',
+    body: { channelId: 2, country: 'Korea', sort: 'Hottest' },
+    mlbdPath: '/drama',
+  },
+  bollywood: {
+    title: 'Top Bollywood Movies',
+    body: { channelId: 1, country: 'India', sort: 'Hottest' },
+    mlbdPath: '/bollywood',
+  },
 };
 
 const UA_DESKTOP =
@@ -146,6 +198,7 @@ export interface UnifiedApiBridge {
     page?: number;
   }) => Promise<{ items: MovieCardItem[]; maxPage: number; appliedPath: string }>;
   fetchMlbdDetail: (pathStr: string, titleHint?: string) => Promise<MovieDetailData | null>;
+  resolveMlbdDirectStreams?: (sources: StreamSource[], refererPath: string) => Promise<StreamSource[]>;
   fetchMbCatalog: (category: string, page: number, search: string) => Promise<{ items: MovieCardItem[]; maxPage: number }>;
   fetchMbDetail: (mbPath: string) => Promise<MovieDetailData>;
   fetchMbPlayStreams: (
@@ -367,7 +420,7 @@ export function mountUnifiedApiV1AndAdmin(
   ): Record<string, string> {
     const isMlbd =
       sourceHint === 'movielinkbd' ||
-      /workers\.dev|r2\.dev|fsldownload|movielinkbd/i.test(directUrl || '');
+      /workers\.dev|r2\.dev|fsldownload|movielinkbd|fsl\.movielink\.tv|movielink\.tv/i.test(directUrl || '');
     if (isMlbd) {
       const mlbdOrigin = bridge.getActiveMlbdOrigin();
       return {
@@ -383,9 +436,24 @@ export function mountUnifiedApiV1AndAdmin(
     };
   }
 
+  function isMlbdHtmlDownloadPageUrl(url: string): boolean {
+    if (!url) return false;
+    return /movielinkbd\.[a-z]{2,6}\/file\//i.test(url) || /^\/file\//i.test(url);
+  }
+
+  function isDirectMediaFileUrl(url: string): boolean {
+    if (!url || !/^https?:\/\//i.test(url)) return false;
+    if (isMlbdHtmlDownloadPageUrl(url)) return false;
+    return (
+      /\.(mp4|m3u8|mkv|webm|m4v)(\?|$)/i.test(url) ||
+      /fsl\.movielink\.tv\/d\/|fsldownload\.com\/|bcdnxw\.|pbcdnw\.|aoneroom\.com|hakunaymatata\.com/i.test(url)
+    );
+  }
+
   function isDirectPlayableMediaSource(src: StreamSource, resolvedUrl: string): boolean {
     if (!resolvedUrl) return false;
     if (src.type === 'iframe') return false;
+    if (isMlbdHtmlDownloadPageUrl(resolvedUrl)) return false;
     if (
       /vidsrc|2embed|multiembed|autoembed|superembed|embed\.su|smashy|vidlink\.pro|moviesapi|videasy|embed\//i.test(
         resolvedUrl
@@ -396,7 +464,9 @@ export function mountUnifiedApiV1AndAdmin(
     return (
       src.type === 'mp4' ||
       src.type === 'hls' ||
+      src.type === 'mkv' ||
       /\.(mp4|m3u8|mkv|webm)(\?|$)/i.test(resolvedUrl) ||
+      /fsl\.movielink\.tv\/d\/|fsldownload\.com\//i.test(resolvedUrl) ||
       resolvedUrl.includes('/api/mb-stream') ||
       resolvedUrl.includes('/api/mb-ep-stream')
     );
@@ -410,9 +480,10 @@ export function mountUnifiedApiV1AndAdmin(
     url: string;
     proxyUrl?: string;
     resolveStreamUrl?: string;
+    isDirectMedia?: boolean;
   } {
     const clean = (rawOrProxied || '').trim();
-    if (!clean) return { url: '' };
+    if (!clean) return { url: '', isDirectMedia: false };
 
     const appendKey = (absUrl: string): string => {
       if (!rawApiKey) return absUrl;
@@ -423,6 +494,7 @@ export function mountUnifiedApiV1AndAdmin(
     const buildProxyFromDirect = (directHttpUrl: string): string | undefined => {
       if (!apiOrigin || !bridge.encodeGatewayUrl) return undefined;
       if (!/^https?:\/\//i.test(directHttpUrl)) return undefined;
+      if (isMlbdHtmlDownloadPageUrl(directHttpUrl)) return undefined;
       const isHls = /\.m3u8(\?|$)/i.test(directHttpUrl);
       const endpoint = isHls ? '/api/mb-stream' : '/api/mb-stream.mp4';
       const tok = bridge.encodeGatewayUrl(directHttpUrl);
@@ -430,9 +502,11 @@ export function mountUnifiedApiV1AndAdmin(
     };
 
     if (/^https?:\/\//i.test(clean)) {
+      const direct = isDirectMediaFileUrl(clean);
       return {
         url: clean,
-        proxyUrl: buildProxyFromDirect(clean),
+        ...(direct ? { proxyUrl: buildProxyFromDirect(clean) } : {}),
+        isDirectMedia: direct,
       };
     }
 
@@ -459,29 +533,40 @@ export function mountUnifiedApiV1AndAdmin(
         url: absoluteProxy,
         proxyUrl: absoluteProxy,
         resolveStreamUrl,
+        isDirectMedia: true,
+      };
+    }
+
+    // If a /api/mb-stream.mp4 token wraps a MovieLinkBD /file/... resolver link, keep the /api/mb-stream.mp4 URL
+    // (which resolves transparently to the real fsl.movielink.tv video on playback) rather than exposing the HTML page!
+    if (decodedDirect && isMlbdHtmlDownloadPageUrl(decodedDirect)) {
+      return {
+        url: absoluteProxy,
+        proxyUrl: absoluteProxy,
+        isDirectMedia: true,
       };
     }
 
     if (decodedDirect && /^https?:\/\//i.test(decodedDirect)) {
-      // Strip any malformed legacy &fb= parameter by rebuilding clean proxy URL when encoder is available
       const cleanProxy = buildProxyFromDirect(decodedDirect) || absoluteProxy;
       return {
         url: decodedDirect,
         proxyUrl: cleanProxy,
+        isDirectMedia: true,
       };
     }
 
-    return { url: absoluteProxy, proxyUrl: absoluteProxy };
+    return { url: absoluteProxy, proxyUrl: absoluteProxy, isDirectMedia: false };
   }
 
   function mapClientSources(
     sources: StreamSource[],
     apiOrigin: string,
     rawApiKey: string,
-    opts?: { directOnly?: boolean; sourceHint?: 'moviebox' | 'movielinkbd' }
+    opts?: { directOnly?: boolean; sourceHint?: 'moviebox' | 'movielinkbd'; resolveStreamUrl?: string }
   ): Array<
     StreamSource & {
-      format: 'mp4' | 'hls' | 'iframe';
+      format: 'mp4' | 'hls' | 'mkv' | 'iframe';
       headers: Record<string, string>;
       proxyHeaders: Record<string, string>;
       proxyUrl?: string;
@@ -491,7 +576,7 @@ export function mountUnifiedApiV1AndAdmin(
     const directOnly = opts?.directOnly !== false;
     const mapped: Array<
       StreamSource & {
-        format: 'mp4' | 'hls' | 'iframe';
+        format: 'mp4' | 'hls' | 'mkv' | 'iframe';
         headers: Record<string, string>;
         proxyHeaders: Record<string, string>;
         proxyUrl?: string;
@@ -506,13 +591,15 @@ export function mountUnifiedApiV1AndAdmin(
         continue;
       }
       const isHls = src.type === 'hls' || /\.m3u8(\?|$)/i.test(finalUrl);
-      const format: 'mp4' | 'hls' | 'iframe' =
-        src.type === 'iframe' ? 'iframe' : isHls ? 'hls' : 'mp4';
+      const isMkv = src.type === 'mkv' || /\.mkv(\?|$)/i.test(finalUrl);
+      const format: 'mp4' | 'hls' | 'mkv' | 'iframe' =
+        src.type === 'iframe' ? 'iframe' : isHls ? 'hls' : isMkv ? 'mkv' : 'mp4';
       const resolvedDl = src.downloadUrl
         ? toClientPlayableUrl(src.downloadUrl, apiOrigin, rawApiKey).url
         : undefined;
       const isAlreadyProxy =
         finalUrl.includes('/api/mb-stream') || finalUrl.includes('/api/mb-ep-stream');
+      const resolveUrl = resolved.resolveStreamUrl || opts?.resolveStreamUrl;
       mapped.push({
         ...src,
         type: format === 'iframe' ? 'iframe' : format,
@@ -521,7 +608,7 @@ export function mountUnifiedApiV1AndAdmin(
         headers: isAlreadyProxy ? {} : buildStreamPlaybackHeaders(finalUrl, opts?.sourceHint),
         proxyHeaders: {},
         ...(resolved.proxyUrl ? { proxyUrl: resolved.proxyUrl } : {}),
-        ...(resolved.resolveStreamUrl ? { resolveStreamUrl: resolved.resolveStreamUrl } : {}),
+        ...(resolveUrl ? { resolveStreamUrl: resolveUrl } : {}),
         ...(resolvedDl ? { downloadUrl: resolvedDl } : {}),
       });
     }
@@ -532,15 +619,17 @@ export function mountUnifiedApiV1AndAdmin(
     buttons: DirectDownloadButton[],
     apiOrigin: string,
     rawApiKey: string
-  ): Array<DirectDownloadButton & { proxyUrl?: string; headers?: Record<string, string> }> {
+  ): Array<DirectDownloadButton & { isDirectMedia: boolean; proxyUrl?: string; headers?: Record<string, string> }> {
     return (buttons || []).map((btn) => {
       const resolved = toClientPlayableUrl(btn.url, apiOrigin, rawApiKey);
       const finalUrl = resolved.url || btn.url;
+      const isDirectMedia = Boolean(resolved.isDirectMedia) && !isMlbdHtmlDownloadPageUrl(finalUrl);
       return {
         ...btn,
         url: finalUrl,
-        ...(resolved.proxyUrl ? { proxyUrl: resolved.proxyUrl } : {}),
-        headers: buildStreamPlaybackHeaders(finalUrl),
+        isDirectMedia,
+        ...(isDirectMedia && resolved.proxyUrl ? { proxyUrl: resolved.proxyUrl } : {}),
+        ...(isDirectMedia ? { headers: buildStreamPlaybackHeaders(finalUrl) } : {}),
       };
     });
   }
@@ -554,6 +643,152 @@ export function mountUnifiedApiV1AndAdmin(
     bannerImage?: string;
     year?: string;
     genre?: string;
+  }
+
+  const ADULT_GENRE_RX = /\b(?:erotic|adult|porn|pornographic|hentai|ecchi|18\+|xxx|softcore|nsfw|hot)\b/i;
+  const ADULT_TEXT_RX =
+    /\b(?:18\+|xxx|porn|erotic|softcore|hentai|ullu|kooku|altbalaji|fliz|hotshots|uncut\s*(?:18|hot|web)|sex\s+and\s+truth|kamakatha|desix|onlyfans|nude\s+scene|adult\s+only|bhabhi\s*uncut|charmsukh|gandii\s*baat|palang\s*tod|mastram|panty\s+the\s+animation)\b/i;
+
+  function detectAdultContent(meta: {
+    isPornographic?: unknown;
+    isAdult?: unknown;
+    title?: string;
+    genre?: string;
+    description?: string;
+    path?: string;
+  }): boolean {
+    if (Boolean(meta.isPornographic) || Boolean(meta.isAdult)) return true;
+    const p = String(meta.path || '').toLowerCase();
+    if (p.includes('18plus') || p.includes('adult18')) return true;
+    if (meta.genre && ADULT_GENRE_RX.test(meta.genre)) return true;
+    if (meta.title && ADULT_TEXT_RX.test(meta.title)) return true;
+    if (meta.description && /\b(?:erotic|pornograph|softcore|18\+|adult\s+film|explicit\s+sex)\b/i.test(meta.description)) {
+      return true;
+    }
+    return false;
+  }
+
+  function shouldExcludeAdult(req: Request, explicitCategory = ''): boolean {
+    const rawExcl = String(req.query.excludeAdult ?? req.query.hideAdult ?? req.query.safe ?? '').trim().toLowerCase();
+    const rawIncl = String(req.query.includeAdult ?? '').trim().toLowerCase();
+    if (rawExcl === 'true' || rawExcl === '1' || rawExcl === 'yes') return true;
+    if (rawExcl === 'false' || rawExcl === '0' || rawExcl === 'no') return false;
+    if (rawIncl === 'true' || rawIncl === '1' || rawIncl === 'yes') return false;
+    if (rawIncl === 'false' || rawIncl === '0' || rawIncl === 'no') return true;
+    if (/adult18|18plus/i.test(explicitCategory)) return false;
+    // Safe search / family-safe default unless explicitly opted into adult results
+    return true;
+  }
+
+  function shouldFilterForeignRegional(req: Request): boolean {
+    const region = String(req.query.region || '').trim().toLowerCase();
+    const raw = String(req.query.raw || '').trim();
+    if (region === 'global' || region === 'all' || region === 'raw' || raw === '1') return false;
+    return true;
+  }
+
+  const IRRELEVANT_REGIONAL_SHELF_RX =
+    /(?:^|[\s\-_/])bet\+(?:$|[\s\-_/])|\b(?:nollywood|ghallywood|must-watch\s*black|african|africa|swahili|yoruba|hausa|ghana|nigeria|kenya|bl\s*story|adult\s*animation)\b/i;
+  const IRRELEVANT_REGIONAL_COUNTRY_RX =
+    /\b(?:nigeria|ghana|kenya|tanzania|uganda|zimbabwe|cameroon|senegal|ethiopia|south\s*africa)\b/i;
+  const IRRELEVANT_HOT_SEARCH_RX = /\b(?:kwa\s*baba|sistas|tyler\s*perry|nollywood|jenifa)\b/i;
+
+  function isIrrelevantForeignCard(card: TaggedApiCard): boolean {
+    if (card.country && IRRELEVANT_REGIONAL_COUNTRY_RX.test(card.country)) return true;
+    if (card.genre && /\b(?:nollywood)\b/i.test(card.genre)) return true;
+    return false;
+  }
+
+  function normalizeForTitleMatch(raw: string): string {
+    return String(raw || '')
+      .toLowerCase()
+      .replace(/\((?:19|20)\d{2}\)/g, ' ')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\b(?:s\d+(?:-s?\d+)?|season\s*\d+|ep(?:isode)?\s*\d+(?:-\d+)?|complete(?:d)?|full\s*(?:movie|series|hd)|web-?dl|hdtc|hdts|4k|1080p|720p|480p|bangla|bengali|hindi|english|dubbed|dual\s*audio|multi\s*audio|org|added|watch|online|download)\b/gi, ' ')
+      .replace(/[^a-z0-9\u0980-\u09ff]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  const MATCH_STOPWORDS = new Set([
+    'the', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'for', 'and', 'or', 'is', 'are', 'with', 'from', 'by', 'part', 'movie', 'series',
+  ]);
+
+  function computeTitleMatchScore(query: string, candidateTitle: string): number {
+    const qNorm = normalizeForTitleMatch(query);
+    const cNorm = normalizeForTitleMatch(candidateTitle);
+    if (!qNorm || !cNorm) return 0;
+    if (qNorm === cNorm) return 1.0;
+
+    // Exact phrase boundary match inside candidate title
+    const escapedQ = qNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?:^|\\s)${escapedQ}(?:\\s|$)`).test(cNorm)) {
+      const lengthRatio = qNorm.length / Math.max(cNorm.length, 1);
+      return Math.min(0.96, 0.8 + lengthRatio * 0.16);
+    }
+
+    const qAllTokens = qNorm.split(' ').filter(Boolean);
+    const cAllTokens = cNorm.split(' ').filter(Boolean);
+    const qSig = qAllTokens.filter((t) => t.length >= 2 && !MATCH_STOPWORDS.has(t));
+    const cSig = cAllTokens.filter((t) => t.length >= 2 && !MATCH_STOPWORDS.has(t));
+    const qTokens = qSig.length > 0 ? qSig : qAllTokens;
+    const cTokens = cSig.length > 0 ? cSig : cAllTokens;
+    if (qTokens.length === 0 || cTokens.length === 0) return 0;
+    // Never allow a single-word candidate (e.g. "Premika") to match a 3+ word query ("Premik Premika aar Petnee")
+    if (qTokens.length >= 3 && cTokens.length === 1) return 0;
+
+    // One-to-one matching so multiple query tokens cannot double-count the same candidate token
+    const usedCandidateIdx = new Set<number>();
+    const unmatchedQueryTokens: string[] = [];
+    let matched = 0;
+    let exactTokenMatches = 0;
+
+    for (const qt of qTokens) {
+      const exactIdx = cTokens.findIndex((ct, idx) => !usedCandidateIdx.has(idx) && ct === qt);
+      if (exactIdx !== -1) {
+        usedCandidateIdx.add(exactIdx);
+        matched += 1;
+        exactTokenMatches += 1;
+      } else {
+        unmatchedQueryTokens.push(qt);
+      }
+    }
+
+    for (const qt of unmatchedQueryTokens) {
+      if (qt.length < 4) continue;
+      const prefixIdx = cTokens.findIndex(
+        (ct, idx) => !usedCandidateIdx.has(idx) && ct.length >= 4 && (ct.startsWith(qt) || qt.startsWith(ct))
+      );
+      if (prefixIdx !== -1) {
+        usedCandidateIdx.add(prefixIdx);
+        matched += 0.65;
+      }
+    }
+
+    const queryCoverage = Math.min(1, matched / qTokens.length);
+    const candidateCoverage = Math.min(1, matched / Math.max(cTokens.length, 1));
+    if (qTokens.length >= 2 && exactTokenMatches === 0) return 0;
+    // Prevent partial/incidental single-word overlap (e.g., "Saga" matching "Vinland Saga" or "Premika" matching 4-word title)
+    if (qTokens.length >= 2 && (queryCoverage < 0.55 || (matched <= 1 && queryCoverage < 0.65))) return 0;
+    if (qTokens.length >= 3 && exactTokenMatches < 2 && queryCoverage < 0.7) return 0;
+
+    return queryCoverage * 0.75 + candidateCoverage * 0.25;
+  }
+
+  function findStrictTitleMatch<T>(
+    query: string,
+    items: T[],
+    getTitle: (item: T) => string,
+    minScore = 0.62
+  ): { item: T; score: number } | null {
+    let best: { item: T; score: number } | null = null;
+    for (const item of items) {
+      const score = computeTitleMatchScore(query, getTitle(item));
+      if (score >= minScore && (!best || score > best.score)) {
+        best = { item, score };
+      }
+    }
+    return best;
   }
 
   function mapMovieBoxRawSubjectToCard(rawInput: unknown, bannerImageOverride?: string): TaggedApiCard | null {
@@ -589,10 +824,11 @@ export function mountUnifiedApiV1AndAdmin(
     const genre = String(raw.genre || '').trim();
     const country = String(raw.countryName || '').trim();
     const corner = String(raw.corner || '').trim().toUpperCase();
+    const description = String(raw.description || '').trim();
 
     let typeBadge: 'MOVIE' | 'SERIES' | 'ANIME' | 'DRAMA' = 'MOVIE';
-    if (subjectType === 6 || subjectType === 1006 || genre.toUpperCase().includes('ANIMATION')) {
-      typeBadge = subjectType === 2 || subjectType === 6 ? 'ANIME' : 'MOVIE';
+    if (subjectType === 6 || subjectType === 1006 || genre.toUpperCase().includes('ANIMATION') || genre.toUpperCase().includes('ANIME')) {
+      typeBadge = subjectType === 2 || subjectType === 6 || genre.toUpperCase().includes('ANIME') ? 'ANIME' : 'MOVIE';
     } else if (subjectType === 2 || subjectType === 7) {
       typeBadge = /KOREA|CHINA|TURKEY/i.test(country) ? 'DRAMA' : 'SERIES';
     }
@@ -622,6 +858,13 @@ export function mountUnifiedApiV1AndAdmin(
 
     const epMatch = rawTitle.match(/\bS\d+(?:-S?\d+)?/i);
     const episodePill = subjectType === 2 || subjectType === 7 ? (epMatch ? epMatch[0].toUpperCase() : 'FULL SERIES') : '';
+    const isAdult = detectAdultContent({
+      isPornographic: raw.isPornographic,
+      title: rawTitle,
+      genre,
+      description,
+      path: itemPath,
+    });
 
     return {
       id: `mb_${subjectId}`,
@@ -634,7 +877,7 @@ export function mountUnifiedApiV1AndAdmin(
       poster,
       previewImage: bannerImage || poster,
       bannerImage: bannerImage || poster,
-      description: String(raw.description || '').trim() || undefined,
+      description: description || undefined,
       country: country || undefined,
       genre: genre || undefined,
       sportGenre: genre || undefined,
@@ -647,7 +890,7 @@ export function mountUnifiedApiV1AndAdmin(
       timeAgo: year.length === 4 ? year : 'HD Release',
       episodePill,
       isPinned: false,
-      isAdult: Boolean(raw.isPornographic),
+      isAdult,
     };
   }
 
@@ -660,8 +903,16 @@ export function mountUnifiedApiV1AndAdmin(
       if (seen.has(item.path)) continue;
       seen.add(item.path);
       const parts = item.path.replace(/^\/mb\//, '').split('/').filter(Boolean);
+      const isAdult = detectAdultContent({
+        isAdult: item.isAdult,
+        title: item.title,
+        genre: item.sportGenre,
+        description: item.description,
+        path: item.path,
+      });
       out.push({
         ...item,
+        isAdult,
         source: 'moviebox',
         subjectId: parts[0] || '',
         detailPath: parts[1] || 'movie',
@@ -679,15 +930,28 @@ export function mountUnifiedApiV1AndAdmin(
       if (!item.path || item.path.startsWith('/mb/')) continue;
       if (seen.has(item.path)) continue;
       seen.add(item.path);
+      const isAdult = detectAdultContent({
+        isAdult: item.isAdult,
+        title: item.title,
+        genre: item.sportGenre,
+        description: item.description,
+        path: item.path,
+      });
       out.push({
         ...item,
+        isAdult,
         source: 'movielinkbd',
       });
     }
     return out;
   }
 
-  function parseMovieBoxHomeExact(rawHomeData: unknown) {
+  function parseMovieBoxHomeExact(
+    rawHomeData: unknown,
+    opts?: { excludeAdult?: boolean; filterForeign?: boolean }
+  ) {
+    const excludeAdult = opts?.excludeAdult !== false;
+    const filterForeign = opts?.filterForeign !== false;
     const data = (rawHomeData && typeof rawHomeData === 'object' ? rawHomeData : {}) as {
       operatingList?: Array<Record<string, unknown>>;
       platformList?: Array<Record<string, unknown>>;
@@ -721,23 +985,30 @@ export function mountUnifiedApiV1AndAdmin(
         const bItems = Array.isArray(bannerObj?.items) ? bannerObj.items : [];
         for (const bItem of bItems) {
           const bannerImg = String((bItem.image as { url?: string } | undefined)?.url || '').trim();
-          const subjectObj = (bItem.subject && typeof bItem.subject === 'object' ? bItem.subject : bItem) as Record<string, unknown>;
+          const hasRealSubject = Boolean(bItem.subject && typeof bItem.subject === 'object');
+          const subjectObj = (hasRealSubject ? bItem.subject : bItem) as Record<string, unknown>;
           const mapped = mapMovieBoxRawSubjectToCard(subjectObj, bannerImg);
-          if (mapped && !seenBanner.has(mapped.path)) {
-            seenBanner.add(mapped.path);
-            heroSlideshow.push(mapped);
-          }
+          if (!mapped || seenBanner.has(mapped.path)) continue;
+          if (!hasRealSubject && (!mapped.subjectId || mapped.subjectId === '0')) continue;
+          if (/\b(?:get\s+free\s+premium|download\s+app|vip\s+pass|subscribe\s+now)\b/i.test(mapped.title)) continue;
+          if (excludeAdult && mapped.isAdult) continue;
+          if (filterForeign && isIrrelevantForeignCard(mapped)) continue;
+          seenBanner.add(mapped.path);
+          heroSlideshow.push(mapped);
         }
       } else {
+        if (filterForeign && opTitle && IRRELEVANT_REGIONAL_SHELF_RX.test(opTitle)) return;
+        if (excludeAdult && opTitle && /\b(?:adult|18\+|erotic|midnight)\b/i.test(opTitle)) return;
         const rawSubjects = Array.isArray(op.subjects) ? op.subjects : [];
         const mappedItems: TaggedApiCard[] = [];
         const seenShelf = new Set<string>();
         for (const s of rawSubjects) {
           const card = mapMovieBoxRawSubjectToCard(s);
-          if (card && !seenShelf.has(card.path)) {
-            seenShelf.add(card.path);
-            mappedItems.push(card);
-          }
+          if (!card || seenShelf.has(card.path)) continue;
+          if (excludeAdult && card.isAdult) continue;
+          if (filterForeign && isIrrelevantForeignCard(card)) continue;
+          seenShelf.add(card.path);
+          mappedItems.push(card);
         }
         if (opTitle && mappedItems.length > 0) {
           shelves.push({
@@ -1188,6 +1459,8 @@ export function mountUnifiedApiV1AndAdmin(
   app.get('/api/v1/home', async (req: Request, res: Response) => {
     const source = String(req.query.source || 'all').toLowerCase();
     const lang = resolveRequestLang(req);
+    const excludeAdult = shouldExcludeAdult(req);
+    const filterForeign = shouldFilterForeignRegional(req);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
 
@@ -1236,8 +1509,8 @@ export function mountUnifiedApiV1AndAdmin(
             })
           : Promise.resolve(null),
         includeMb
-          ? callMovieBoxUpstream('/wefeed-h5api-bff/subject/trending?page=1&perPage=20', {
-              cacheKey: 'mb:trending:1:20',
+          ? callMovieBoxUpstream('/wefeed-h5api-bff/subject/trending?page=1&perPage=24', {
+              cacheKey: 'mb:trending:1:24',
               cacheTtlMs: 5 * 60_000,
               lang,
             })
@@ -1247,16 +1520,29 @@ export function mountUnifiedApiV1AndAdmin(
 
       let movieboxBlock: Record<string, unknown> | null = null;
       if (includeMb) {
-        const parsedHome = mbRaw?.ok ? parseMovieBoxHomeExact(mbRaw.data) : { heroSlideshow: [], platforms: [], shelves: [], rawOperatingCount: 0 };
+        const parsedHome = mbRaw?.ok
+          ? parseMovieBoxHomeExact(mbRaw.data, { excludeAdult, filterForeign })
+          : { heroSlideshow: [], platforms: [], shelves: [], rawOperatingCount: 0 };
         const hotData = (mbHotRaw?.data || {}) as { everyoneSearch?: Array<{ title?: string }> };
-        const hotSearchSuggestions = Array.isArray(hotData.everyoneSearch)
+        let hotSearchSuggestions = Array.isArray(hotData.everyoneSearch)
           ? hotData.everyoneSearch.map((k) => String(k?.title || '').trim()).filter(Boolean)
           : [];
+        if (filterForeign) {
+          hotSearchSuggestions = hotSearchSuggestions.filter((kw) => !IRRELEVANT_HOT_SEARCH_RX.test(kw));
+        }
+        if (excludeAdult) {
+          hotSearchSuggestions = hotSearchSuggestions.filter((kw) => !ADULT_TEXT_RX.test(kw));
+        }
         const trendData = (mbTrendingRaw?.data || {}) as { subjectList?: unknown[] };
         const trending = Array.isArray(trendData.subjectList)
           ? trendData.subjectList
               .map((s) => mapMovieBoxRawSubjectToCard(s))
-              .filter((c): c is TaggedApiCard => c !== null)
+              .filter((c): c is TaggedApiCard => {
+                if (!c) return false;
+                if (excludeAdult && c.isAdult) return false;
+                if (filterForeign && isIrrelevantForeignCard(c)) return false;
+                return true;
+              })
           : [];
 
         movieboxBlock = {
@@ -1270,15 +1556,18 @@ export function mountUnifiedApiV1AndAdmin(
         };
       }
 
+      const filterMlbdList = (list: TaggedApiCard[]) =>
+        excludeAdult ? list.filter((c) => !c.isAdult) : list;
+
       const movielinkbdBlock =
         includeMlbd && mlbdHubs
           ? {
               source: 'movielinkbd',
               activeMirror: bridge.getActiveMlbdOrigin(),
-              latestUploads: mlbdHubs.latestUploads,
-              bangla: mlbdHubs.bangla,
-              bollywood: mlbdHubs.bollywood,
-              south: mlbdHubs.south,
+              latestUploads: filterMlbdList(mlbdHubs.latestUploads),
+              bangla: filterMlbdList(mlbdHubs.bangla),
+              bollywood: filterMlbdList(mlbdHubs.bollywood),
+              south: filterMlbdList(mlbdHubs.south),
             }
           : null;
 
@@ -1286,6 +1575,8 @@ export function mountUnifiedApiV1AndAdmin(
         ok: true,
         separated: true,
         source,
+        excludeAdult,
+        region: filterForeign ? 'south-asia' : 'global',
         moviebox: movieboxBlock,
         movielinkbd: movielinkbdBlock,
       });
@@ -1300,6 +1591,7 @@ export function mountUnifiedApiV1AndAdmin(
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const search = String(req.query.q || req.query.search || '').trim();
     const source = String(req.query.source || 'all').toLowerCase();
+    const excludeAdult = shouldExcludeAdult(req, category);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
 
@@ -1313,8 +1605,12 @@ export function mountUnifiedApiV1AndAdmin(
           : Promise.resolve({ items: [] as MovieCardItem[], maxPage: 1 }),
       ]);
 
-      const mbItems = includeMb ? tagMovieBoxCards(mbRes.items) : [];
-      const mlbdItems = includeMlbd ? tagMovieLinkBdCards(mlbdRes.items) : [];
+      const mbItems = includeMb
+        ? tagMovieBoxCards(mbRes.items).filter((c) => !excludeAdult || !c.isAdult)
+        : [];
+      const mlbdItems = includeMlbd
+        ? tagMovieLinkBdCards(mlbdRes.items).filter((c) => !excludeAdult || !c.isAdult)
+        : [];
 
       res.json({
         ok: true,
@@ -1322,6 +1618,7 @@ export function mountUnifiedApiV1AndAdmin(
         source,
         category,
         page,
+        excludeAdult,
         moviebox: includeMb
           ? {
               source: 'moviebox',
@@ -1353,6 +1650,8 @@ export function mountUnifiedApiV1AndAdmin(
     const subjectType = Math.max(0, parseInt(String(req.query.subjectType || '0'), 10) || 0);
     const source = String(req.query.source || 'all').toLowerCase();
     const lang = resolveRequestLang(req);
+    const excludeAdult = shouldExcludeAdult(req);
+    const strictFilter = String(req.query.strict || '1') !== '0';
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
 
@@ -1379,13 +1678,29 @@ export function mountUnifiedApiV1AndAdmin(
       ]);
 
       const mbData = (mbDirect?.data || {}) as { items?: unknown[]; pager?: unknown };
-      const mbItems =
+      let mbItems =
         includeMb && mbDirect?.ok && Array.isArray(mbData.items)
           ? mbData.items
               .map((raw) => mapMovieBoxRawSubjectToCard(raw))
               .filter((c): c is TaggedApiCard => c !== null)
           : [];
-      const mlbdItems = includeMlbd ? tagMovieLinkBdCards(mlbdRes.items) : [];
+      let mlbdItems = includeMlbd ? tagMovieLinkBdCards(mlbdRes.items) : [];
+
+      if (excludeAdult) {
+        mbItems = mbItems.filter((c) => !c.isAdult);
+        mlbdItems = mlbdItems.filter((c) => !c.isAdult);
+      }
+
+      // Drop completely unrelated fuzzy MovieBox noise (e.g. "God, Sex and Truth" for "Gopal Bhar")
+      if (strictFilter && mbItems.length > 0) {
+        const qTokens = normalizeForTitleMatch(q).split(' ').filter((t) => t.length >= 2 && !MATCH_STOPWORDS.has(t));
+        if (qTokens.length > 0) {
+          mbItems = mbItems.filter((c) => {
+            const hay = normalizeForTitleMatch(`${c.title} ${c.description || ''}`);
+            return qTokens.some((tok) => hay.includes(tok));
+          });
+        }
+      }
 
       res.json({
         ok: true,
@@ -1393,6 +1708,7 @@ export function mountUnifiedApiV1AndAdmin(
         query: q,
         source,
         page,
+        excludeAdult,
         totalAcrossBothSites: mbItems.length + mlbdItems.length,
         moviebox: includeMb
           ? {
@@ -1423,6 +1739,8 @@ export function mountUnifiedApiV1AndAdmin(
     const perPage = Math.max(1, Math.min(20, parseInt(String(req.query.perPage || '10'), 10) || 10));
     const source = String(req.query.source || 'all').toLowerCase();
     const lang = resolveRequestLang(req);
+    const excludeAdult = shouldExcludeAdult(req);
+    const filterForeign = shouldFilterForeignRegional(req);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
 
@@ -1444,18 +1762,31 @@ export function mountUnifiedApiV1AndAdmin(
       includeMlbd
         ? bridge
             .fetchMlbdCatalog('/', 1, q)
-            .then((r) => tagMovieLinkBdCards(r.items).slice(0, perPage))
+            .then((r) => tagMovieLinkBdCards(r.items).filter((c) => !excludeAdult || !c.isAdult).slice(0, perPage))
             .catch(() => [] as TaggedApiCard[])
         : Promise.resolve([] as TaggedApiCard[]),
     ]);
 
-    const mbSugData = (mbSug?.data || {}) as { items?: unknown[] };
+    const mbSugData = (mbSug?.data || {}) as { items?: Array<Record<string, unknown>> };
+    const rawMbSugItems = Array.isArray(mbSugData.items) ? mbSugData.items : [];
+    const filteredMbSug = rawMbSugItems.filter((item) => {
+      const word = String(item?.word || item?.title || '').trim();
+      if (!word) return false;
+      if (excludeAdult && ADULT_TEXT_RX.test(word)) return false;
+      if (filterForeign && IRRELEVANT_HOT_SEARCH_RX.test(word)) return false;
+      // Drop staff/person-only suggestions (type === 2 in MovieBox suggest) when looking for titles
+      if (filterForeign && Number(item?.type) === 2) return false;
+      return true;
+    });
+
     res.json({
       ok: true,
       separated: true,
       query: q,
       lang,
-      moviebox: includeMb ? { source: 'moviebox', items: Array.isArray(mbSugData.items) ? mbSugData.items : [] } : null,
+      excludeAdult,
+      region: filterForeign ? 'south-asia' : 'global',
+      moviebox: includeMb ? { source: 'moviebox', items: filteredMbSug } : null,
       movielinkbd: includeMlbd ? { source: 'movielinkbd', items: mlbdSug } : null,
     });
   });
@@ -1463,12 +1794,34 @@ export function mountUnifiedApiV1AndAdmin(
   // 5. HOT / EVERYONE SEARCHING (#4)
   app.get('/api/v1/hot-search', async (req: Request, res: Response) => {
     const lang = resolveRequestLang(req);
+    const excludeAdult = shouldExcludeAdult(req);
+    const filterForeign = shouldFilterForeignRegional(req);
     const r = await callMovieBoxUpstream('/wefeed-h5api-bff/subject/everyone-search', {
       lang,
       cacheKey: 'mb:everyone-search',
       cacheTtlMs: 10 * 60_000,
     });
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, lang, data: r.data });
+    let payload: unknown = r.data;
+    if (r.ok && r.data && typeof r.data === 'object') {
+      const d = r.data as { everyoneSearch?: Array<{ title?: string }> };
+      if (Array.isArray(d.everyoneSearch)) {
+        const cleaned = d.everyoneSearch.filter((item) => {
+          const t = String(item?.title || '').trim();
+          if (!t) return false;
+          if (excludeAdult && ADULT_TEXT_RX.test(t)) return false;
+          if (filterForeign && IRRELEVANT_HOT_SEARCH_RX.test(t)) return false;
+          return true;
+        });
+        payload = { ...d, everyoneSearch: cleaned };
+      }
+    }
+    res.status(r.ok ? 200 : r.status).json({
+      ok: r.ok,
+      lang,
+      excludeAdult,
+      region: filterForeign ? 'south-asia' : 'global',
+      data: payload,
+    });
   });
 
   // 6. GLOBAL TRENDING (#5)
@@ -1476,56 +1829,129 @@ export function mountUnifiedApiV1AndAdmin(
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(40, parseInt(String(req.query.perPage || '28'), 10) || 28));
     const lang = resolveRequestLang(req);
+    const excludeAdult = shouldExcludeAdult(req);
+    const filterForeign = shouldFilterForeignRegional(req);
     const r = await callMovieBoxUpstream(`/wefeed-h5api-bff/subject/trending?page=${page}&perPage=${perPage}`, {
       lang,
       cacheKey: `mb:trending:${page}:${perPage}`,
       cacheTtlMs: 5 * 60_000,
     });
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, lang, data: r.data });
+    let payload: unknown = r.data;
+    if (r.ok && r.data && typeof r.data === 'object') {
+      const d = r.data as { subjectList?: unknown[] };
+      if (Array.isArray(d.subjectList)) {
+        const filtered = d.subjectList.filter((raw) => {
+          const card = mapMovieBoxRawSubjectToCard(raw);
+          if (!card) return false;
+          if (excludeAdult && card.isAdult) return false;
+          if (filterForeign && isIrrelevantForeignCard(card)) return false;
+          return true;
+        });
+        payload = { ...d, subjectList: filtered };
+      }
+    }
+    res.status(r.ok ? 200 : r.status).json({
+      ok: r.ok,
+      lang,
+      excludeAdult,
+      region: filterForeign ? 'south-asia' : 'global',
+      data: payload,
+    });
   });
 
-  // 7. OFFICIAL RANKING LIST / TOP CHARTS (#6 — Supports ?id= OR ?list=top|movies|series|anime + optional MovieLinkBD /mostwatch/7d)
+  // 7. OFFICIAL RANKING LIST / TOP CHARTS (#6 — Supports ?id= OR ?list=top|movies|series|anime|hollywood|action|kdrama|bollywood|animation)
   app.get('/api/v1/ranking', async (req: Request, res: Response) => {
     const listPreset = String(req.query.list || '').trim().toLowerCase();
-    const id = String(req.query.id || MB_RANKING_PRESETS[listPreset] || '872031290915189720').trim();
+    const explicitId = String(req.query.id || '').trim();
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(40, parseInt(String(req.query.perPage || '20'), 10) || 20));
     const source = String(req.query.source || 'moviebox').toLowerCase();
     const lang = resolveRequestLang(req);
+    const excludeAdult = shouldExcludeAdult(req);
+    const filterForeign = shouldFilterForeignRegional(req);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source === 'all' || source === 'movielinkbd';
 
+    const filterSpec = !explicitId && listPreset ? MB_RANKING_FILTER_SPECS[listPreset] : undefined;
+    const resolvedId = explicitId || (!filterSpec ? MB_RANKING_PRESETS[listPreset] || '872031290915189720' : `filter:${listPreset}`);
+    const mlbdRankingPath = filterSpec?.mlbdPath || '/mostwatch/7d';
+
     const [mbRes, mlbdRes] = await Promise.all([
       includeMb
-        ? callMovieBoxUpstream(
-            `/wefeed-h5api-bff/ranking-list/content?id=${encodeURIComponent(id)}&page=${page}&perPage=${perPage}`,
-            {
+        ? filterSpec
+          ? callMovieBoxUpstream('/wefeed-h5api-bff/subject/filter', {
+              method: 'POST',
+              body: { ...filterSpec.body, page, perPage },
               lang,
-              cacheKey: `mb:ranking:${id}:${page}:${perPage}`,
+              cacheKey: `mb:rank-filter:${listPreset}:${page}:${perPage}`,
               cacheTtlMs: 10 * 60_000,
-            }
-          )
+            })
+          : callMovieBoxUpstream(
+              `/wefeed-h5api-bff/ranking-list/content?id=${encodeURIComponent(resolvedId)}&page=${page}&perPage=${perPage}`,
+              {
+                lang,
+                cacheKey: `mb:ranking:${resolvedId}:${page}:${perPage}`,
+                cacheTtlMs: 10 * 60_000,
+              }
+            )
         : Promise.resolve(null),
       includeMlbd
-        ? bridge.fetchMlbdCatalog('/mostwatch/7d', page, '').catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }))
+        ? bridge.fetchMlbdCatalog(mlbdRankingPath, page, '').catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }))
         : Promise.resolve(null),
     ]);
 
-    const mlbdItems = mlbdRes ? tagMovieLinkBdCards(mlbdRes.items) : [];
+    let mbFormattedData: Record<string, unknown> | null = null;
+    if (includeMb && mbRes?.ok && mbRes.data && typeof mbRes.data === 'object') {
+      const rawObj = mbRes.data as {
+        title?: string;
+        subjectList?: unknown[];
+        items?: unknown[];
+        pager?: unknown;
+      };
+      const rawArr = Array.isArray(rawObj.subjectList)
+        ? rawObj.subjectList
+        : Array.isArray(rawObj.items)
+          ? rawObj.items
+          : [];
+      const filteredRaw = rawArr.filter((entry) => {
+        const card = mapMovieBoxRawSubjectToCard(entry);
+        if (!card) return false;
+        if (excludeAdult && card.isAdult) return false;
+        if (filterForeign && isIrrelevantForeignCard(card)) return false;
+        return true;
+      });
+      const mappedCards = filteredRaw
+        .map((entry) => mapMovieBoxRawSubjectToCard(entry))
+        .filter((c): c is TaggedApiCard => c !== null);
+
+      mbFormattedData = {
+        ...rawObj,
+        title: filterSpec?.title || rawObj.title || 'Top Ranking',
+        subjectList: filteredRaw,
+        items: mappedCards,
+        pager: rawObj.pager || null,
+      };
+    }
+
+    const mlbdItems = mlbdRes
+      ? tagMovieLinkBdCards(mlbdRes.items).filter((c) => !excludeAdult || !c.isAdult)
+      : [];
     const ok = Boolean((mbRes && mbRes.ok) || (mlbdRes && mlbdItems.length > 0));
     res.status(ok ? 200 : mbRes?.status || 502).json({
       ok,
       source,
-      id,
+      list: listPreset || (explicitId ? 'custom' : 'top'),
+      id: resolvedId,
       lang,
-      presets: MB_RANKING_PRESETS,
-      data: includeMb ? mbRes?.data ?? null : { items: mlbdItems, maxPage: mlbdRes?.maxPage || 1 },
-      moviebox: includeMb ? mbRes?.data ?? null : null,
+      excludeAdult,
+      presets: Object.keys(MB_RANKING_PRESETS),
+      data: includeMb ? mbFormattedData ?? mbRes?.data ?? null : { title: filterSpec?.title || 'Most Watched', items: mlbdItems, maxPage: mlbdRes?.maxPage || 1 },
+      moviebox: includeMb ? mbFormattedData ?? mbRes?.data ?? null : null,
       movielinkbd: includeMlbd
         ? {
             source: 'movielinkbd',
             activeMirror: bridge.getActiveMlbdOrigin(),
-            path: '/mostwatch/7d',
+            path: mlbdRankingPath,
             total: mlbdItems.length,
             maxPage: mlbdRes?.maxPage || 1,
             items: mlbdItems,
@@ -1541,6 +1967,7 @@ export function mountUnifiedApiV1AndAdmin(
     const channelId = Math.max(1, parseInt(String(req.query.channelId || '1'), 10) || 1);
     const source = String(req.query.source || (req.query.cat ? 'all' : 'moviebox')).toLowerCase();
     const lang = resolveRequestLang(req);
+    const excludeAdult = shouldExcludeAdult(req);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source === 'all' || source === 'movielinkbd';
 
@@ -1584,7 +2011,23 @@ export function mountUnifiedApiV1AndAdmin(
         : Promise.resolve(null),
     ]);
 
-    const mlbdItems = mlbdRes ? tagMovieLinkBdCards(mlbdRes.items) : [];
+    let filteredMbData: unknown = mbRes?.data ?? null;
+    if (includeMb && excludeAdult && mbRes?.ok && mbRes.data && typeof mbRes.data === 'object') {
+      const mbObj = mbRes.data as { items?: unknown[] };
+      if (Array.isArray(mbObj.items)) {
+        filteredMbData = {
+          ...mbObj,
+          items: mbObj.items.filter((raw) => {
+            const c = mapMovieBoxRawSubjectToCard(raw);
+            return c ? !c.isAdult : false;
+          }),
+        };
+      }
+    }
+
+    const mlbdItems = mlbdRes
+      ? tagMovieLinkBdCards(mlbdRes.items).filter((c) => !excludeAdult || !c.isAdult)
+      : [];
     const ok = Boolean((mbRes && mbRes.ok) || (mlbdRes && mlbdItems.length > 0) || includeMlbd);
     res.status(ok ? 200 : mbRes?.status || 502).json({
       ok,
@@ -1592,8 +2035,9 @@ export function mountUnifiedApiV1AndAdmin(
       source,
       page,
       lang,
-      data: includeMb ? mbRes?.data ?? null : { items: mlbdItems, maxPage: mlbdRes?.maxPage || 1 },
-      moviebox: includeMb ? mbRes?.data ?? null : null,
+      excludeAdult,
+      data: includeMb ? filteredMbData : { items: mlbdItems, maxPage: mlbdRes?.maxPage || 1 },
+      moviebox: includeMb ? filteredMbData : null,
       movielinkbd: includeMlbd
         ? {
             source: 'movielinkbd',
@@ -1709,19 +2153,22 @@ export function mountUnifiedApiV1AndAdmin(
   });
 
   async function resolveTitleToMovieBoxSubject(
-    rawTitle: string
+    rawTitle: string,
+    opts?: { excludeAdult?: boolean }
   ): Promise<{ subjectId: string; detailPath: string; title: string; isSeries: boolean } | null> {
     const clean = (rawTitle || '').trim().slice(0, 120);
     if (!clean) return null;
-    const cacheKey = `mb:title-resolve:${clean.toLowerCase()}`;
+    const excludeAdult = opts?.excludeAdult !== false;
+    const cacheKey = `mb:title-resolve:v2:${excludeAdult ? 'safe' : 'all'}:${clean.toLowerCase()}`;
     const cached = v1Cache.get(cacheKey) as
       | { subjectId: string; detailPath: string; title: string; isSeries: boolean }
+      | null
       | undefined;
-    if (cached) return cached;
+    if (cached !== undefined) return cached;
 
     const searchRes = await callMovieBoxUpstream('/wefeed-h5api-bff/subject/search', {
       method: 'POST',
-      body: { keyword: clean, page: 1, perPage: 6, subjectType: 0 },
+      body: { keyword: clean, page: 1, perPage: 10, subjectType: 0 },
       requireJwt: true,
     });
     const items = Array.isArray((searchRes.data as { items?: unknown[] })?.items)
@@ -1729,26 +2176,53 @@ export function mountUnifiedApiV1AndAdmin(
       : [];
     const cards = items
       .map((raw) => mapMovieBoxRawSubjectToCard(raw))
-      .filter((c): c is TaggedApiCard => c !== null && Boolean(c.subjectId));
+      .filter((c): c is TaggedApiCard => {
+        if (!c || !c.subjectId) return false;
+        if (excludeAdult && c.isAdult) return false;
+        return true;
+      });
 
-    if (cards.length === 0) return null;
-    const low = clean.toLowerCase();
-    const best =
-      cards.find((c) => c.title.toLowerCase() === low) ||
-      cards.find((c) => c.title.toLowerCase().startsWith(low)) ||
-      cards[0];
+    if (cards.length === 0) {
+      v1Cache.set(cacheKey, null, 3 * 60_000);
+      return null;
+    }
 
+    // Strict title matching — NEVER fall back blindly to unrelated cards[0]!
+    const strictHit = findStrictTitleMatch(clean, cards, (c) => c.title, 0.62);
+    if (!strictHit) {
+      v1Cache.set(cacheKey, null, 3 * 60_000);
+      return null;
+    }
+
+    const best = strictHit.item;
     const resolved = {
       subjectId: best.subjectId || '',
       detailPath: best.detailPath || 'movie',
       title: best.title || clean,
-      isSeries: best.typeBadge === 'SERIES',
+      isSeries: best.typeBadge === 'SERIES' || best.typeBadge === 'DRAMA' || best.typeBadge === 'ANIME',
     };
     if (resolved.subjectId) {
       v1Cache.set(cacheKey, resolved, 10 * 60_000);
       return resolved;
     }
     return null;
+  }
+
+  async function resolveTitleToMovieLinkBdPath(
+    rawTitle: string,
+    opts?: { excludeAdult?: boolean }
+  ): Promise<{ path: string; title: string } | null> {
+    const clean = (rawTitle || '').trim().slice(0, 120);
+    if (!clean) return null;
+    const excludeAdult = opts?.excludeAdult !== false;
+    const mlRes = await bridge
+      .fetchMlbdCatalog('/', 1, clean)
+      .catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }));
+    const tagged = tagMovieLinkBdCards(mlRes.items).filter((c) => !excludeAdult || !c.isAdult);
+    if (tagged.length === 0) return null;
+    const strictHit = findStrictTitleMatch(clean, tagged, (c) => c.title, 0.58);
+    if (!strictHit || !strictHit.item.path) return null;
+    return { path: strictHit.item.path, title: strictHit.item.title };
   }
 
   // 11. FULL DETAILS — Strictly Source-Isolated (Supports ?path=, ?id=, OR direct ?title=)
@@ -1758,32 +2232,25 @@ export function mountUnifiedApiV1AndAdmin(
     const slug = String(req.query.slug || req.query.detailPath || 'movie').trim();
     const titleHint = String(req.query.title || req.query.q || '').trim().slice(0, 120);
     const explicitSource = String(req.query.source || '').trim().toLowerCase();
+    const excludeAdult = shouldExcludeAdult(req);
 
     let targetPath = rawPath;
     if (!targetPath && subjectId) {
       targetPath = `/mb/${subjectId}/${slug}`;
     }
 
-    // Direct ?title= resolution when neither ?path= nor ?id= is provided
+    // Direct ?title= resolution when neither ?path= nor ?id= is provided (strict matching on both sources!)
     if (!targetPath && titleHint) {
       if (explicitSource === 'movielinkbd') {
-        const mlRes = await bridge
-          .fetchMlbdCatalog('/', 1, titleHint)
-          .catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }));
-        if (mlRes.items[0]?.path) {
-          targetPath = mlRes.items[0].path;
-        }
+        const mlMatch = await resolveTitleToMovieLinkBdPath(titleHint, { excludeAdult });
+        if (mlMatch?.path) targetPath = mlMatch.path;
       } else {
-        const mbMatch = await resolveTitleToMovieBoxSubject(titleHint);
+        const mbMatch = await resolveTitleToMovieBoxSubject(titleHint, { excludeAdult });
         if (mbMatch?.subjectId) {
           targetPath = `/mb/${mbMatch.subjectId}/${mbMatch.detailPath}`;
         } else if (explicitSource !== 'moviebox') {
-          const mlRes = await bridge
-            .fetchMlbdCatalog('/', 1, titleHint)
-            .catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }));
-          if (mlRes.items[0]?.path) {
-            targetPath = mlRes.items[0].path;
-          }
+          const mlMatch = await resolveTitleToMovieLinkBdPath(titleHint, { excludeAdult });
+          if (mlMatch?.path) targetPath = mlMatch.path;
         }
       }
       if (!targetPath) {
@@ -1830,20 +2297,29 @@ export function mountUnifiedApiV1AndAdmin(
 
       const apiOrigin = getPublicApiOrigin(req);
       const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
+      const keySuffix = rawApiKey ? `&api_key=${encodeURIComponent(rawApiKey)}` : '';
 
       // Strictly strip any cross-source relatedSeasons & resolve client-playable direct HTTPS URLs
       const isolatedRelatedSeasons = isMovieBoxPath
         ? tagMovieBoxCards(detail.relatedSeasons || [])
         : tagMovieLinkBdCards(detail.relatedSeasons || []);
 
-      const isolatedEpisodes = (detail.episodes || []).map((ep) => ({
-        ...ep,
-        source: resolvedSource,
-        sources: mapClientSources(ep.sources || [], apiOrigin, rawApiKey, {
-          directOnly: true,
-          sourceHint: resolvedSource,
-        }),
-      }));
+      const isolatedEpisodes = (detail.episodes || []).map((ep) => {
+        const epResolveUrl =
+          !isMovieBoxPath && apiOrigin
+            ? `${apiOrigin}/api/v1/stream?path=${encodeURIComponent(targetPath)}&se=${encodeURIComponent(String(ep.season || 1))}&ep=${encodeURIComponent(String(ep.number || 1))}${keySuffix}`
+            : undefined;
+        return {
+          ...ep,
+          source: resolvedSource,
+          ...(epResolveUrl ? { streamEndpoint: epResolveUrl } : {}),
+          sources: mapClientSources(ep.sources || [], apiOrigin, rawApiKey, {
+            directOnly: true,
+            sourceHint: resolvedSource,
+            resolveStreamUrl: epResolveUrl,
+          }),
+        };
+      });
 
       const isolatedDetail = {
         ...detail,
@@ -1873,11 +2349,13 @@ export function mountUnifiedApiV1AndAdmin(
     }
   });
 
-  // 12. DIRECT MP4 / HLS PLAY STREAMS (#11 — Direct Playable Media Only + Per-Stream Headers + Full HTTP 206 CORS Proxy Backup)
+  // 12. DIRECT MP4 / MKV / HLS PLAY STREAMS (#11 — Direct Playable Media Only + MovieLinkBD FSL Direct Resolver + HTTP 206 CORS Proxy Backup)
   app.get('/api/v1/stream', async (req: Request, res: Response) => {
     let subjectId = String(req.query.subjectId || req.query.id || '').trim();
     let detailPath = String(req.query.detailPath || req.query.slug || 'movie').trim();
-    const rawPathParam = String(req.query.path || '').trim();
+    let rawPathParam = String(req.query.path || '').trim();
+    const explicitSource = String(req.query.source || '').trim().toLowerCase();
+    const excludeAdult = shouldExcludeAdult(req);
     const hasExplicitSe = req.query.se !== undefined || req.query.season !== undefined;
     const hasExplicitEp = req.query.ep !== undefined || req.query.episode !== undefined;
     let se = Math.max(0, parseInt(String(req.query.se || req.query.season || '0'), 10) || 0);
@@ -1889,40 +2367,71 @@ export function mountUnifiedApiV1AndAdmin(
     const apiOrigin = getPublicApiOrigin(req);
     const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
 
+    const serveMlbdDirectStream = async (mlbdPath: string): Promise<void> => {
+      const mlbdDetail = await bridge.fetchMlbdDetail(mlbdPath, titleQuery);
+      if (!mlbdDetail) {
+        res.status(404).json({ ok: false, source: 'movielinkbd', error: 'MovieLinkBD title not found.', sources: [] });
+        return;
+      }
+      const episodes = mlbdDetail.episodes || [];
+      const matchedEp =
+        (se > 0 || ep > 0
+          ? episodes.find((e) => {
+              const sMatch = se <= 0 || (e.season || 1) === se;
+              if (!sMatch) return false;
+              if (ep <= 0) return true;
+              if (e.number === ep) return true;
+              if (
+                typeof e.rangeStart === 'number' &&
+                typeof e.rangeEnd === 'number' &&
+                ep >= e.rangeStart &&
+                ep <= e.rangeEnd
+              ) {
+                return true;
+              }
+              return false;
+            })
+          : null) || episodes[0];
+
+      const rawEpSources = matchedEp?.sources || [];
+      const resolvedDirectRaw = bridge.resolveMlbdDirectStreams
+        ? await bridge.resolveMlbdDirectStreams(rawEpSources, mlbdPath)
+        : rawEpSources;
+
+      const directSources = mapClientSources(resolvedDirectRaw, apiOrigin, rawApiKey, {
+        directOnly: true,
+        sourceHint: 'movielinkbd',
+      });
+      const clientDownloads = mapClientDownloadButtons(mlbdDetail.downloadButtons || [], apiOrigin, rawApiKey);
+      res.json({
+        ok: true,
+        source: 'movielinkbd',
+        mode: 'direct-with-cors-206-proxy',
+        resolvedTitle: mlbdDetail.title,
+        path: mlbdPath,
+        season: matchedEp?.season || se,
+        episode: matchedEp?.number || ep,
+        episodeLabel: matchedEp?.label || null,
+        totalEpisodes: episodes.length,
+        playbackHeaders: buildStreamPlaybackHeaders('', 'movielinkbd'),
+        proxyHeaders: {},
+        directMediaCount: directSources.length,
+        directMp4Count: directSources.filter((s) => s.format === 'mp4' || s.format === 'mkv').length,
+        directHlsCount: directSources.filter((s) => s.format === 'hls').length,
+        sources: directSources,
+        downloads: clientDownloads,
+        ...(directSources.length === 0
+          ? {
+              note: 'No direct playable video stream available for this episode/title (only archive/external download links exist).',
+            }
+          : {}),
+      });
+    };
+
     try {
       // Support MovieLinkBD ?path=/movie/... or ?path=/series/... directly if provided
       if (!subjectId && rawPathParam && !rawPathParam.startsWith('/mb/')) {
-        const mlbdDetail = await bridge.fetchMlbdDetail(rawPathParam, titleQuery);
-        if (!mlbdDetail) {
-          res.status(404).json({ ok: false, source: 'movielinkbd', error: 'MovieLinkBD title not found.' });
-          return;
-        }
-        const episodes = mlbdDetail.episodes || [];
-        const matchedEp =
-          (se > 0 || ep > 0
-            ? episodes.find((e) => (e.season || 1) === (se || 1) && (e.number || 1) === (ep || 1))
-            : null) || episodes[0];
-        const directSources = mapClientSources(matchedEp?.sources || [], apiOrigin, rawApiKey, {
-          directOnly: true,
-          sourceHint: 'movielinkbd',
-        });
-        const clientDownloads = mapClientDownloadButtons(mlbdDetail.downloadButtons || [], apiOrigin, rawApiKey);
-        res.json({
-          ok: true,
-          source: 'movielinkbd',
-          mode: 'direct-with-cors-206-proxy',
-          resolvedTitle: mlbdDetail.title,
-          path: rawPathParam,
-          season: matchedEp?.season || se,
-          episode: matchedEp?.number || ep,
-          playbackHeaders: buildStreamPlaybackHeaders('', 'movielinkbd'),
-          proxyHeaders: {},
-          directMediaCount: directSources.length,
-          directMp4Count: directSources.filter((s) => s.format === 'mp4').length,
-          directHlsCount: directSources.filter((s) => s.format === 'hls').length,
-          sources: directSources,
-          downloads: clientDownloads,
-        });
+        await serveMlbdDirectStream(rawPathParam);
         return;
       }
 
@@ -1933,17 +2442,52 @@ export function mountUnifiedApiV1AndAdmin(
       }
 
       if (!subjectId && titleQuery) {
-        const matched = await resolveTitleToMovieBoxSubject(titleQuery);
-        if (!matched) {
-          res.status(404).json({ ok: false, error: `No streamable title found for "${titleQuery}".` });
+        if (explicitSource === 'movielinkbd') {
+          const mlMatch = await resolveTitleToMovieLinkBdPath(titleQuery, { excludeAdult });
+          if (!mlMatch) {
+            res.status(404).json({
+              ok: false,
+              source: 'movielinkbd',
+              error: `No matching MovieLinkBD title found for "${titleQuery}".`,
+              sources: [],
+            });
+            return;
+          }
+          await serveMlbdDirectStream(mlMatch.path);
           return;
         }
-        subjectId = matched.subjectId;
-        detailPath = matched.detailPath;
-        title = matched.title;
-        if (matched.isSeries && !hasExplicitSe && !hasExplicitEp) {
-          se = 1;
-          ep = 1;
+
+        const matched = await resolveTitleToMovieBoxSubject(titleQuery, { excludeAdult });
+        if (matched) {
+          subjectId = matched.subjectId;
+          detailPath = matched.detailPath;
+          title = matched.title;
+          if (matched.isSeries && !hasExplicitSe && !hasExplicitEp) {
+            se = 1;
+            ep = 1;
+          }
+        } else if (explicitSource !== 'moviebox') {
+          // Strict fallback to MovieLinkBD for Bangla / Chorki / South titles not on MovieBox
+          const mlMatch = await resolveTitleToMovieLinkBdPath(titleQuery, { excludeAdult });
+          if (mlMatch) {
+            rawPathParam = mlMatch.path;
+            await serveMlbdDirectStream(mlMatch.path);
+            return;
+          }
+          res.status(404).json({
+            ok: false,
+            error: `No matching title found for "${titleQuery}".`,
+            sources: [],
+          });
+          return;
+        } else {
+          res.status(404).json({
+            ok: false,
+            source: 'moviebox',
+            error: `No matching MovieBox title found for "${titleQuery}".`,
+            sources: [],
+          });
+          return;
         }
       }
 
@@ -2226,6 +2770,7 @@ export function mountUnifiedApiV1AndAdmin(
   // 21. 24-HOUR UPLOADS — Strictly Separated (MovieLinkBD & MovieBox NEVER mixed)
   app.get('/api/v1/updates-24h', async (req: Request, res: Response) => {
     const source = String(req.query.source || 'all').toLowerCase();
+    const excludeAdult = shouldExcludeAdult(req);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
     try {
@@ -2237,12 +2782,17 @@ export function mountUnifiedApiV1AndAdmin(
           ? bridge.fetchMbCatalog('/new-releases', 1, '').catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }))
           : Promise.resolve({ items: [] as MovieCardItem[], maxPage: 1 }),
       ]);
-      const mlbdItems = includeMlbd ? tagMovieLinkBdCards(mlbdRes.items) : [];
-      const mbItems = includeMb ? tagMovieBoxCards(mbRes.items) : [];
+      const mlbdItems = includeMlbd
+        ? tagMovieLinkBdCards(mlbdRes.items).filter((c) => !excludeAdult || !c.isAdult)
+        : [];
+      const mbItems = includeMb
+        ? tagMovieBoxCards(mbRes.items).filter((c) => !excludeAdult || !c.isAdult)
+        : [];
       res.json({
         ok: true,
         separated: true,
         source,
+        excludeAdult,
         moviebox: includeMb
           ? {
               source: 'moviebox',
