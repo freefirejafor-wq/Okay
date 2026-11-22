@@ -216,12 +216,10 @@ function storeDetailInCaches(itemPath: string, det: MovieDetailData, expiresAt: 
     pruneCacheMap(detailCache, 180);
     detailCache.set(itemPath, { data: det, expiresAt: safeExpiresAt });
   }
-  if (det.title && det.episodes?.length) {
+  if (det.title && det.episodes?.length && !itemPath) {
     pruneCacheMap(detailTitleCache, 240);
     const canon = getCanonicalTitleKey(det.title);
     if (canon) detailTitleCache.set(canon, { data: det, expiresAt: safeExpiresAt });
-    const base = extractBaseSeriesTitle(det.title).toLowerCase();
-    if (base) detailTitleCache.set(base, { data: det, expiresAt: safeExpiresAt });
   }
 }
 
@@ -232,19 +230,14 @@ function findCachedDetailByPathOrTitle(itemPath: string, rawTitle = ''): MovieDe
     if (hit && hit.expiresAt > now && hit.data?.episodes?.length) {
       return hit.data;
     }
-    // Never fall back to stripped base title cache for distinct /mb/<subjectId>/ paths,
-    // because different language dubs (e.g. Original vs Hindi dub) have distinct subjectIds!
-    if (itemPath.startsWith('/mb/')) {
-      return null;
-    }
+    // Strictly isolate cached details by exact path so two different titles,
+    // seasons, dubs, or sources can NEVER inherit each other's episodes!
+    return null;
   }
   if (rawTitle) {
     const canon = getCanonicalTitleKey(rawTitle);
     const byCanon = canon ? detailTitleCache.get(canon) : undefined;
     if (byCanon && byCanon.expiresAt > now && byCanon.data?.episodes?.length) return byCanon.data;
-    const base = extractBaseSeriesTitle(rawTitle).toLowerCase();
-    const byBase = base ? detailTitleCache.get(base) : undefined;
-    if (byBase && byBase.expiresAt > now && byBase.data?.episodes?.length) return byBase.data;
   }
   return null;
 }
@@ -576,7 +569,6 @@ async function fetchFromMirrors(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const url = `${node.origin}${cleanPath}`;
-      const isExplicitAdultPath = /\/(?:adult18plus|18plus|category\/18plus)(?:\/|\?|$)/i.test(cleanPath);
       const res = await fetch(url, {
         signal: controller.signal,
         headers: {
@@ -584,7 +576,7 @@ async function fetchFromMirrors(
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.9,bn;q=0.8',
-          Cookie: isExplicitAdultPath ? 'mlbd_show18=1; hide18On=false' : 'mlbd_show18=0; hide18On=true',
+          Cookie: 'mlbd_show18=1; hide18On=false',
           Referer: `${node.origin}/`,
         },
       });
@@ -1370,7 +1362,11 @@ function parseMovieDetail(html: string, itemPath: string, origin: string): Movie
     };
 
     if (epSectionStart >= 0) {
-      const epSectionHtml = html.slice(epSectionStart);
+      const epSectionEndIdx = html.indexOf('</section>', epSectionStart);
+      const epSectionHtml =
+        epSectionEndIdx > epSectionStart
+          ? html.slice(epSectionStart, epSectionEndIdx)
+          : html.slice(epSectionStart);
       const cardParts = epSectionHtml.split(/<div\s+[^>]*class=["'][^"']*\bep-card\b[^"']*["']/i).slice(1);
       const parsedEpCards: EpisodeItem[] = [];
       for (let idx = 0; idx < cardParts.length; idx++) {
@@ -2146,6 +2142,18 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
       ];
 
       const liveSports: MovieBoxLiveSportItem[] = [];
+      const isAfricanOrPromoSubject = (rawSubj: any, cardTitle: string): boolean => {
+        const country = String(rawSubj?.countryName || '').trim();
+        const genre = String(rawSubj?.genre || '').trim();
+        if (/\b(?:nigeria|ghana|kenya|tanzania|uganda|zimbabwe|cameroon|senegal|ethiopia|south\s*africa)\b/i.test(country)) {
+          return true;
+        }
+        if (/\bnollywood\b/i.test(genre)) return true;
+        if (/\b(?:get\s+free\s+premium|download\s+app|vip\s+pass|tyler\s*perry|kwa\s*baba|jenifa|nollywood|the\s+gospel\s+of\s+christmas)\b/i.test(cardTitle)) {
+          return true;
+        }
+        return false;
+      };
 
       for (const op of ssrOps) {
         const opType = String(op?.type || '').trim();
@@ -2156,7 +2164,9 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
             const raw = op.banner.items[idx];
             const rawSubj = raw?.subject || raw;
             const sid = String(rawSubj?.subjectId || raw?.subjectId || '').trim();
-            if (!sid || seenBannerIds.has(sid)) continue;
+            if (!sid || sid === '0' || seenBannerIds.has(sid)) continue;
+            const bTitle = String(rawSubj?.title || raw?.title || '').trim();
+            if (isAfricanOrPromoSubject(rawSubj, bTitle)) continue;
             seenBannerIds.add(sid);
             const card = mapMovieBoxItemToCard(
               {
@@ -2176,6 +2186,7 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
             const title = String(raw?.title || '').trim();
             const poster = String(raw?.cover?.url || '').trim();
             if (!sid || !title || !poster || seenComingIds.has(sid)) continue;
+            if (isAfricanOrPromoSubject(raw, title)) continue;
             seenComingIds.add(sid);
             const detailSlug = String(raw?.detailPath || title)
               .toLowerCase()
@@ -2209,7 +2220,7 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
           const shelfKey = opTitle.toLowerCase().replace(/\bthe\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
           if (
             seenShelfIds.has(shelfKey) ||
-            /nollywood|black\s*shows|bet\+|banner_africa|bl\s*story|bl\s*series|girls\s*love|sport|football|cricket|mango|manga/i.test(
+            /nollywood|ghallywood|black\s*shows|bet\+|banner_africa|\bafrica(?:n)?\b|swahili|yoruba|hausa|bl\s*story|bl\s*series|girls\s*love|sport|football|cricket|mango|manga/i.test(
               opTitle.toLowerCase()
             )
           ) {
@@ -2219,6 +2230,7 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
           const seenCardIds = new Set<string>();
           for (let idx = 0; idx < op.subjects.length; idx++) {
             const raw = op.subjects[idx];
+            if (isAfricanOrPromoSubject(raw, String(raw?.title || ''))) continue;
             const card = mapMovieBoxItemToCard(raw, idx);
             if (card && !seenCardIds.has(card.id)) {
               seenCardIds.add(card.id);
@@ -2247,7 +2259,7 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
           const shelfKey = sec.title.toLowerCase();
           if (
             seenShelfIds.has(shelfKey) ||
-            /nollywood|black\s*shows|bet\+|banner_africa|bl\s*story|sport|football|cricket|mango|manga/i.test(
+            /nollywood|ghallywood|black\s*shows|bet\+|banner_africa|\bafrica(?:n)?\b|swahili|yoruba|hausa|bl\s*story|sport|football|cricket|mango|manga/i.test(
               shelfKey
             )
           ) {
@@ -2255,7 +2267,9 @@ async function fetchMovieBoxHomePayloadFresh(): Promise<MovieBoxHomePayload> {
           }
           const cards: MovieCardItem[] = [];
           for (let idx = 0; idx < sec.subjects.length; idx++) {
-            const card = mapMovieBoxItemToCard(sec.subjects[idx], idx);
+            const raw = sec.subjects[idx];
+            if (isAfricanOrPromoSubject(raw, String(raw?.title || ''))) continue;
+            const card = mapMovieBoxItemToCard(raw, idx);
             if (card) cards.push(card);
           }
           if (cards.length > 0) {
@@ -4423,6 +4437,9 @@ async function fetchMovieBoxDetail(rawPath: string): Promise<MovieDetailData> {
   const inspectSiblingSubject = (subObj: any) => {
     const sTitle = String(subObj?.title || '').trim();
     if (!sTitle) return;
+    const sType = Number(subObj?.subjectType || 0);
+    // Strictly prevent mixing Movie subjects with TV Series subjects of the same title
+    if (sType > 0 && ((subjectType === 1) !== (sType === 1))) return;
     const sBase = extractBaseSeriesTitle(sTitle)
       .replace(/\bs\d+\s*-\s*s\d+\b/gi, '')
       .replace(/\b(19|20)\d{2}\b/g, '')
@@ -4463,7 +4480,10 @@ async function fetchMovieBoxDetail(rawPath: string): Promise<MovieDetailData> {
         isOfficialSubjectDub: false,
       });
       const detectedSe = parseSeasonNumberFromTitle(sTitle);
-      if (detectedSe >= 1 && !seasonSubjectMap.has(detectedSe)) {
+      // Only map another subjectId for a missing season when it belongs to the exact same language/dub family
+      const curBracket = (title.match(/\[(.*?)\]/) || [])[1]?.toLowerCase() || '';
+      const sibBracket = (bracketMatch || [])[1]?.toLowerCase() || '';
+      if (detectedSe >= 1 && !seasonSubjectMap.has(detectedSe) && curBracket === sibBracket) {
         seasonSubjectMap.set(detectedSe, { subjectId: sId, detailPath: sSlug });
       }
     }
@@ -4827,11 +4847,19 @@ async function fetchMovieBoxDetail(rawPath: string): Promise<MovieDetailData> {
       ? `&fb=${encodeGatewayToken(trailerMp4Url)}`
       : '';
 
+    const officialResourceSeasons = new Set<number>(
+      (Array.isArray(resource.seasons) ? resource.seasons : [])
+        .map((s: any) => Number(s?.se) || 0)
+        .filter((n: number) => n > 0)
+    );
     for (let sIdx = 0; sIdx < seasonsList.length; sIdx++) {
       const sObj = seasonsList[sIdx];
       const seNum = Number(sObj?.se) || sIdx + 1;
       const epNums = sIdx === 0 ? firstSeasonEpNums : parseSeasonEpNums(sObj);
-      const seasonTarget = seasonSubjectMap.get(seNum) || { subjectId, detailPath };
+      // Never route a season owned by this subjectId to another subjectId
+      const seasonTarget = officialResourceSeasons.has(seNum)
+        ? { subjectId, detailPath }
+        : seasonSubjectMap.get(seNum) || { subjectId, detailPath };
 
       for (const epNum of epNums) {
         const pre = preloadedMap.get(`${seNum}::${epNum}`);
@@ -6527,7 +6555,7 @@ async function startServer() {
     discoverMlbdOrigin: (force = false) => discoverActiveMovieLinkBdOrigin(force),
     fetchMlbdCatalog: (category, page, search) => fetchMovieLinkBdCatalog(category, page, search),
     fetchMlbdFilter: (params) => fetchMovieLinkBdFilter(params),
-    fetchMlbdDetail: async (rawPath, titleHint) => {
+    fetchMlbdDetail: async (rawPath, _titleHint) => {
       try {
         const { html, finalOrigin } = await fetchFromMirrors(rawPath, 'node-mlbd');
         if (finalOrigin && finalOrigin.includes('movielinkbd.at')) {
@@ -6537,14 +6565,7 @@ async function startServer() {
         const parsed = parseMovieDetail(html, rawPath, finalOrigin || activeMovieLinkBdOrigin);
         if (parsed) return parsed;
       } catch {
-        if (titleHint) {
-          const fallback = await fetchMovieLinkBdCatalog('/', 1, titleHint);
-          const first = fallback.items[0];
-          if (first?.path) {
-            const { html, finalOrigin } = await fetchFromMirrors(first.path, 'node-mlbd');
-            return parseMovieDetail(html, first.path, finalOrigin || activeMovieLinkBdOrigin);
-          }
-        }
+        // Never substitute a random search result when an explicit MovieLinkBD path fails!
       }
       return null;
     },

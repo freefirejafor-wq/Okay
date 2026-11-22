@@ -668,34 +668,37 @@ export function mountUnifiedApiV1AndAdmin(
     return false;
   }
 
-  function shouldExcludeAdult(req: Request, explicitCategory = ''): boolean {
+  function shouldExcludeAdult(req: Request, _explicitCategory = ''): boolean {
     const rawExcl = String(req.query.excludeAdult ?? req.query.hideAdult ?? req.query.safe ?? '').trim().toLowerCase();
     const rawIncl = String(req.query.includeAdult ?? '').trim().toLowerCase();
     if (rawExcl === 'true' || rawExcl === '1' || rawExcl === 'yes') return true;
     if (rawExcl === 'false' || rawExcl === '0' || rawExcl === 'no') return false;
     if (rawIncl === 'true' || rawIncl === '1' || rawIncl === 'yes') return false;
     if (rawIncl === 'false' || rawIncl === '0' || rawIncl === 'no') return true;
-    if (/adult18|18plus/i.test(explicitCategory)) return false;
-    // Safe search / family-safe default unless explicitly opted into adult results
-    return true;
+    // Return ALL content including 18+ by default (clients can opt-in to ?excludeAdult=true if desired)
+    return false;
   }
 
   function shouldFilterForeignRegional(req: Request): boolean {
     const region = String(req.query.region || '').trim().toLowerCase();
     const raw = String(req.query.raw || '').trim();
     if (region === 'global' || region === 'all' || region === 'raw' || raw === '1') return false;
+    // Default to Bangladesh / South Asia MovieBox homepage (no Africa / Nollywood / Bet+ clutter)
     return true;
   }
 
   const IRRELEVANT_REGIONAL_SHELF_RX =
-    /(?:^|[\s\-_/])bet\+(?:$|[\s\-_/])|\b(?:nollywood|ghallywood|must-watch\s*black|african|africa|swahili|yoruba|hausa|ghana|nigeria|kenya|bl\s*story|adult\s*animation)\b/i;
+    /(?:^|[\s\-_/])bet\+(?:$|[\s\-_/])|\b(?:nollywood|ghallywood|must-watch\s*black|african|africa|swahili|yoruba|hausa|ghana|nigeria|kenya|bl\s*story)\b/i;
   const IRRELEVANT_REGIONAL_COUNTRY_RX =
     /\b(?:nigeria|ghana|kenya|tanzania|uganda|zimbabwe|cameroon|senegal|ethiopia|south\s*africa)\b/i;
-  const IRRELEVANT_HOT_SEARCH_RX = /\b(?:kwa\s*baba|sistas|tyler\s*perry|nollywood|jenifa)\b/i;
+  const IRRELEVANT_HOT_SEARCH_RX = /\b(?:kwa\s*baba|sistas|tyler\s*perry|nollywood|jenifa|black\s*shows|bet\+)\b/i;
 
   function isIrrelevantForeignCard(card: TaggedApiCard): boolean {
     if (card.country && IRRELEVANT_REGIONAL_COUNTRY_RX.test(card.country)) return true;
     if (card.genre && /\b(?:nollywood)\b/i.test(card.genre)) return true;
+    if (card.title && /\b(?:tyler\s*perry|kwa\s*baba|jenifa|nollywood|the\s+gospel\s+of\s+christmas)\b/i.test(card.title)) {
+      return true;
+    }
     return false;
   }
 
@@ -950,7 +953,7 @@ export function mountUnifiedApiV1AndAdmin(
     rawHomeData: unknown,
     opts?: { excludeAdult?: boolean; filterForeign?: boolean }
   ) {
-    const excludeAdult = opts?.excludeAdult !== false;
+    const excludeAdult = opts?.excludeAdult === true;
     const filterForeign = opts?.filterForeign !== false;
     const data = (rawHomeData && typeof rawHomeData === 'object' ? rawHomeData : {}) as {
       operatingList?: Array<Record<string, unknown>>;
@@ -2158,7 +2161,7 @@ export function mountUnifiedApiV1AndAdmin(
   ): Promise<{ subjectId: string; detailPath: string; title: string; isSeries: boolean } | null> {
     const clean = (rawTitle || '').trim().slice(0, 120);
     if (!clean) return null;
-    const excludeAdult = opts?.excludeAdult !== false;
+    const excludeAdult = opts?.excludeAdult === true;
     const cacheKey = `mb:title-resolve:v2:${excludeAdult ? 'safe' : 'all'}:${clean.toLowerCase()}`;
     const cached = v1Cache.get(cacheKey) as
       | { subjectId: string; detailPath: string; title: string; isSeries: boolean }
@@ -2214,7 +2217,7 @@ export function mountUnifiedApiV1AndAdmin(
   ): Promise<{ path: string; title: string } | null> {
     const clean = (rawTitle || '').trim().slice(0, 120);
     if (!clean) return null;
-    const excludeAdult = opts?.excludeAdult !== false;
+    const excludeAdult = opts?.excludeAdult === true;
     const mlRes = await bridge
       .fetchMlbdCatalog('/', 1, clean)
       .catch(() => ({ items: [] as MovieCardItem[], maxPage: 1 }));
@@ -2374,8 +2377,9 @@ export function mountUnifiedApiV1AndAdmin(
         return;
       }
       const episodes = mlbdDetail.episodes || [];
-      const matchedEp =
-        (se > 0 || ep > 0
+      const explicitSeOrEpRequested = hasExplicitSe || hasExplicitEp;
+      const exactMatchedEp =
+        se > 0 || ep > 0
           ? episodes.find((e) => {
               const sMatch = se <= 0 || (e.season || 1) === se;
               if (!sMatch) return false;
@@ -2391,7 +2395,32 @@ export function mountUnifiedApiV1AndAdmin(
               }
               return false;
             })
-          : null) || episodes[0];
+          : null;
+
+      // Strictly prevent returning a different episode when a specific season/episode was requested!
+      if (explicitSeOrEpRequested && (se > 0 || ep > 0) && !exactMatchedEp) {
+        res.status(404).json({
+          ok: false,
+          source: 'movielinkbd',
+          resolvedTitle: mlbdDetail.title,
+          path: mlbdPath,
+          season: se,
+          episode: ep,
+          totalEpisodes: episodes.length,
+          availableEpisodes: episodes.slice(0, 50).map((e) => ({
+            season: e.season || 1,
+            episode: e.number,
+            rangeStart: e.rangeStart,
+            rangeEnd: e.rangeEnd,
+            label: e.label,
+          })),
+          error: `Requested episode S${String(se || 1).padStart(2, '0')}E${String(ep || 0).padStart(2, '0')} not found for "${mlbdDetail.title}".`,
+          sources: [],
+        });
+        return;
+      }
+
+      const matchedEp = exactMatchedEp || (!explicitSeOrEpRequested ? episodes[0] : null);
 
       const rawEpSources = matchedEp?.sources || [];
       const resolvedDirectRaw = bridge.resolveMlbdDirectStreams
@@ -2503,31 +2532,29 @@ export function mountUnifiedApiV1AndAdmin(
       let resolvedEp = ep;
       let playRes = await bridge.fetchMbPlayStreams(subjectId, detailPath, resolvedSe, resolvedEp, title, lang, '');
 
-      // Automatic Series / Movie Se/Ep Fallback (prevents empty/400 streams on series like Lucifer when se=0&ep=0!)
-      if (playRes.sources.length === 0 && resolvedSe === 0 && resolvedEp === 0) {
+      // Only auto-detect Series S01E01 when the caller did NOT explicitly specify se/ep!
+      // If the caller explicitly asked for a specific season/episode (e.g. se=2&ep=5),
+      // NEVER silently substitute a different season or episode!
+      if (playRes.sources.length === 0 && !hasExplicitSe && !hasExplicitEp && resolvedSe === 0 && resolvedEp === 0) {
         const seriesFallback = await bridge.fetchMbPlayStreams(subjectId, detailPath, 1, 1, title, lang, '');
         if (seriesFallback.sources.length > 0) {
           playRes = seriesFallback;
           resolvedSe = 1;
           resolvedEp = 1;
         }
-      } else if (playRes.sources.length === 0 && (resolvedSe > 0 || resolvedEp > 0)) {
-        if (resolvedSe > 1) {
-          const se1Fallback = await bridge.fetchMbPlayStreams(subjectId, detailPath, 1, Math.max(1, resolvedEp), title, lang, '');
-          if (se1Fallback.sources.length > 0) {
-            playRes = se1Fallback;
-            resolvedSe = 1;
-            resolvedEp = Math.max(1, resolvedEp);
-          }
-        }
-        if (playRes.sources.length === 0) {
-          const movieFallback = await bridge.fetchMbPlayStreams(subjectId, detailPath, 0, 0, title, lang, '');
-          if (movieFallback.sources.length > 0) {
-            playRes = movieFallback;
-            resolvedSe = 0;
-            resolvedEp = 0;
-          }
-        }
+      } else if (playRes.sources.length === 0 && (hasExplicitSe || hasExplicitEp)) {
+        res.status(404).json({
+          ok: false,
+          source: 'moviebox',
+          resolvedTitle: title,
+          subjectId,
+          detailPath,
+          season: resolvedSe,
+          episode: resolvedEp,
+          error: `Requested stream (S${String(resolvedSe).padStart(2, '0')}E${String(resolvedEp).padStart(2, '0')}) not found for "${title}".`,
+          sources: [],
+        });
+        return;
       }
 
       // Strictly direct playable MP4 / HLS streams ONLY in `sources` (zero HTML/embed pages!)
