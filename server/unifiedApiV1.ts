@@ -260,7 +260,11 @@ export function mountUnifiedApiV1AndAdmin(
     }
 
     const hosts = opts?.sports ? [MB_SPORTS_API] : MB_API_HOSTS;
-    const jwt = opts?.requireJwt ? await ensureMovieBoxJwt(false) : { token: cachedJwtToken, cookie: cachedJwtCookie };
+    const jwt = opts?.sports
+      ? { token: '', cookie: '' }
+      : opts?.requireJwt
+        ? await ensureMovieBoxJwt(false)
+        : { token: cachedJwtToken, cookie: cachedJwtCookie };
 
     let lastStatus = 502;
     let lastData: unknown = { code: 502, message: 'Upstream unreachable' };
@@ -279,14 +283,14 @@ export function mountUnifiedApiV1AndAdmin(
           'X-No-High-Risk-Restrict': '1',
           'X-Request-Lang': reqLang,
         };
-        if (!opts?.requireJwt) {
+        if (!opts?.requireJwt && !opts?.sports) {
           headers['X-Client-Token'] = generateMovieBoxClientToken(serverClockOffsetSec);
         }
-        if (jwt.token) {
+        if (!opts?.sports && jwt.token) {
           headers.Authorization = `Bearer ${jwt.token}`;
           headers['x-token'] = jwt.token;
         }
-        if (jwt.cookie) {
+        if (!opts?.sports && jwt.cookie) {
           headers.Cookie = jwt.cookie;
         }
 
