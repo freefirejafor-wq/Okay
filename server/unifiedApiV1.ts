@@ -68,6 +68,7 @@ export interface UnifiedApiBridge {
   resolveImdbId: (title: string, year: string, isSeries: boolean) => Promise<string>;
   buildEmbedBackups: (imdbId: string, se: number, ep: number, title: string, lang: string) => StreamSource[];
   normalizeCards: (items: MovieCardItem[]) => MovieCardItem[];
+  decodeGatewayUrl?: (maybeProxiedUrl: string) => string;
   getTelegramBotStatus?: () => Record<string, unknown>;
   syncTelegramWebhook?: () => Promise<{ ok: boolean; mode: string; detail: string }>;
 }
@@ -251,6 +252,97 @@ export function mountUnifiedApiV1AndAdmin(
     } catch {
       return '';
     }
+  }
+
+  function getPublicApiOrigin(req: Request): string {
+    const envOrigin = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+    if (envOrigin.startsWith('https://')) return envOrigin;
+    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    return host ? `${proto}://${host}` : '';
+  }
+
+  function toClientPlayableUrl(rawOrProxied: string, apiOrigin: string, rawApiKey: string): {
+    url: string;
+    proxyUrl?: string;
+    resolveStreamUrl?: string;
+  } {
+    const clean = (rawOrProxied || '').trim();
+    if (!clean) return { url: '' };
+    if (/^https?:\/\//i.test(clean)) return { url: clean };
+
+    const decodedDirect = bridge.decodeGatewayUrl ? bridge.decodeGatewayUrl(clean) : '';
+    const appendKey = (absUrl: string): string => {
+      if (!rawApiKey) return absUrl;
+      const sep = absUrl.includes('?') ? '&' : '?';
+      return `${absUrl}${sep}api_key=${encodeURIComponent(rawApiKey)}`;
+    };
+
+    const absoluteProxy = apiOrigin && clean.startsWith('/') ? appendKey(`${apiOrigin}${clean}`) : clean;
+
+    if (clean.startsWith('/api/mb-ep-stream')) {
+      let resolveStreamUrl: string | undefined;
+      try {
+        const u = new URL(clean, 'http://localhost');
+        const sid = u.searchParams.get('subjectId') || '';
+        const dp = u.searchParams.get('detailPath') || 'movie';
+        const se = u.searchParams.get('se') || '1';
+        const ep = u.searchParams.get('ep') || '1';
+        if (sid && apiOrigin) {
+          resolveStreamUrl = `${apiOrigin}/api/v1/stream?subjectId=${encodeURIComponent(sid)}&detailPath=${encodeURIComponent(dp)}&se=${encodeURIComponent(se)}&ep=${encodeURIComponent(ep)}`;
+        }
+      } catch {
+        // ignore parse failure
+      }
+      return {
+        url: absoluteProxy,
+        proxyUrl: absoluteProxy,
+        resolveStreamUrl,
+      };
+    }
+
+    if (decodedDirect && /^https?:\/\//i.test(decodedDirect)) {
+      return {
+        url: decodedDirect,
+        proxyUrl: absoluteProxy,
+      };
+    }
+
+    return { url: absoluteProxy, proxyUrl: absoluteProxy };
+  }
+
+  function mapClientSources(
+    sources: StreamSource[],
+    apiOrigin: string,
+    rawApiKey: string
+  ): Array<StreamSource & { proxyUrl?: string; resolveStreamUrl?: string }> {
+    return (sources || []).map((src) => {
+      const resolved = toClientPlayableUrl(src.url, apiOrigin, rawApiKey);
+      const resolvedDl = src.downloadUrl
+        ? toClientPlayableUrl(src.downloadUrl, apiOrigin, rawApiKey).url
+        : undefined;
+      return {
+        ...src,
+        url: resolved.url || src.url,
+        ...(resolved.proxyUrl ? { proxyUrl: resolved.proxyUrl } : {}),
+        ...(resolved.resolveStreamUrl ? { resolveStreamUrl: resolved.resolveStreamUrl } : {}),
+        ...(resolvedDl ? { downloadUrl: resolvedDl } : {}),
+      };
+    });
+  }
+
+  function mapClientDownloadButtons(
+    buttons: DirectDownloadButton[],
+    apiOrigin: string,
+    rawApiKey: string
+  ): DirectDownloadButton[] {
+    return (buttons || []).map((btn) => {
+      const resolved = toClientPlayableUrl(btn.url, apiOrigin, rawApiKey);
+      return {
+        ...btn,
+        url: resolved.url || btn.url,
+      };
+    });
   }
 
   type SourceTag = 'moviebox' | 'movielinkbd';
@@ -1143,7 +1235,10 @@ export function mountUnifiedApiV1AndAdmin(
         return;
       }
 
-      // Strictly strip any cross-source relatedSeasons & tag every episode with its exact source
+      const apiOrigin = getPublicApiOrigin(req);
+      const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || '').trim();
+
+      // Strictly strip any cross-source relatedSeasons & resolve client-playable direct HTTPS URLs
       const isolatedRelatedSeasons = isMovieBoxPath
         ? tagMovieBoxCards(detail.relatedSeasons || [])
         : tagMovieLinkBdCards(detail.relatedSeasons || []);
@@ -1151,6 +1246,7 @@ export function mountUnifiedApiV1AndAdmin(
       const isolatedEpisodes = (detail.episodes || []).map((ep) => ({
         ...ep,
         source: resolvedSource,
+        sources: mapClientSources(ep.sources || [], apiOrigin, rawApiKey),
       }));
 
       const isolatedDetail = {
@@ -1158,6 +1254,7 @@ export function mountUnifiedApiV1AndAdmin(
         source: resolvedSource,
         episodes: isolatedEpisodes,
         relatedSeasons: isolatedRelatedSeasons,
+        downloadButtons: mapClientDownloadButtons(detail.downloadButtons || [], apiOrigin, rawApiKey),
       };
 
       const seasons = Array.from(
@@ -1205,6 +1302,12 @@ export function mountUnifiedApiV1AndAdmin(
         ]),
       ]);
       const embedBackups = bridge.buildEmbedBackups(imdbId, se, ep, title, lang);
+      const apiOrigin = getPublicApiOrigin(req);
+      const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || '').trim();
+      const clientDirectSources = mapClientSources(playRes.sources, apiOrigin, rawApiKey);
+      const clientEmbedSources = mapClientSources(embedBackups, apiOrigin, rawApiKey);
+      const clientDownloads = mapClientDownloadButtons(playRes.buttons, apiOrigin, rawApiKey);
+
       res.json({
         ok: true,
         mode: 'direct-zero-bandwidth',
@@ -1214,10 +1317,10 @@ export function mountUnifiedApiV1AndAdmin(
         episode: ep,
         imdbId: imdbId || null,
         playbackHeaders: { Referer: `${MB_CLASSIC_WEB}/` },
-        directMp4Count: playRes.sources.length,
-        cloudHlsCount: embedBackups.length,
-        sources: [...playRes.sources, ...embedBackups],
-        downloads: playRes.buttons,
+        directMp4Count: clientDirectSources.length,
+        cloudHlsCount: clientEmbedSources.length,
+        sources: [...clientDirectSources, ...clientEmbedSources],
+        downloads: clientDownloads,
       });
     } catch (err) {
       res.status(500).json({ ok: false, error: (err as Error)?.message || 'Stream resolution failed' });

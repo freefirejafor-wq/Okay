@@ -400,6 +400,41 @@ export class ZeroBloatApiKeyStore {
     return rec;
   }
 
+  async rotateKey(identifier: string): Promise<{ rawKey: string; record: ApiKeyRecord } | null> {
+    const rec = this.findByIdOrPrefix(identifier);
+    if (!rec) return null;
+    this.hashIndex.delete(rec.keyHash);
+    const secretHex = crypto.randomBytes(20).toString('hex');
+    const rawKey = `cp_live_${secretHex}`;
+    rec.prefix = rawKey.slice(0, 16);
+    rec.keyHash = this.hashKey(rawKey);
+    rec.status = 'active';
+    this.hashIndex.set(rec.keyHash, rec.id);
+    await this.persistNow();
+    return { rawKey, record: rec };
+  }
+
+  isValidKeyQuick(rawKey: string, originOrRefererHost: string, appPackage: string): boolean {
+    const clean = (rawKey || '').trim();
+    if (!clean) return false;
+    const id = this.hashIndex.get(this.hashKey(clean));
+    if (!id) return false;
+    const rec = this.keys.get(id);
+    if (!rec || rec.status !== 'active') return false;
+    if (rec.expiresAt !== null && rec.expiresAt <= Date.now()) return false;
+    if (rec.allowedDomains.length > 0 && originOrRefererHost) {
+      const host = originOrRefererHost.toLowerCase();
+      if (!rec.allowedDomains.some((d) => host === d || host.endsWith(`.${d}`))) {
+        return false;
+      }
+    }
+    if (rec.allowedPackages.length > 0) {
+      const pkg = (appPackage || '').trim().toLowerCase();
+      if (!pkg || !rec.allowedPackages.includes(pkg)) return false;
+    }
+    return true;
+  }
+
   async deleteKey(identifier: string): Promise<boolean> {
     const rec = this.findByIdOrPrefix(identifier);
     if (!rec) return false;

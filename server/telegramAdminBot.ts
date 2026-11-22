@@ -879,10 +879,17 @@ export function attachTelegramAdminBot(
       ],
       [
         {
-          text: '📤 Send Client Pack (Endpoints)',
+          text: '📤 Send Client Pack',
           callback_data: `key:pack:${rec.id}`,
           style: 'primary',
         },
+        {
+          text: '🔑 Regenerate Key',
+          callback_data: `key:rotateask:${rec.id}`,
+          style: 'success',
+        },
+      ],
+      [
         {
           text: '🗑️ Delete Permanently',
           callback_data: `key:delask:${rec.id}`,
@@ -1163,24 +1170,112 @@ export function attachTelegramAdminBot(
         await answerCallback(cq.id, '❌ Key not found', true);
         return;
       }
-      const rawOrHint = getRecentRawKey(rec.id) || `${rec.prefix}...(paste_client_key_here)`;
-      const packText = buildForwardableClientPack(
-        rec.label,
-        SUBSCRIPTION_PLANS[rec.plan].label,
-        formatExpiry(rec.expiresAt),
-        rec.dailyLimit,
-        rec.minuteLimit,
-        rawOrHint,
-        rec.allowedDomains,
-        rec.allowedPackages
-      );
+      const cachedRaw = getRecentRawKey(rec.id);
+      const rawOrHint = cachedRaw || `${rec.prefix}...(paste_full_key_here)`;
+      const warningPrefix = cachedRaw
+        ? ''
+        : '⚠️ <i>নিরাপত্তার জন্য পুরোনো Key হ্যাশ করে রাখা হয়। নিচে আসল Key বসিয়ে পাঠান, অথবা নিচের <b>Regenerate Key</b> বাটনে ট্যাপ করে নতুন ফুল Key নিন।</i>\n\n';
+      const packText =
+        warningPrefix +
+        buildForwardableClientPack(
+          rec.label,
+          SUBSCRIPTION_PLANS[rec.plan].label,
+          formatExpiry(rec.expiresAt),
+          rec.dailyLimit,
+          rec.minuteLimit,
+          rawOrHint,
+          rec.allowedDomains,
+          rec.allowedPackages
+        );
       await answerCallback(cq.id, '📤 Forwardable Client Pack sent below!');
       // Send as a clean standalone message so the admin can directly Forward it to their buyer!
       await sendTelegramMessage(chatId, packText, {
         inline_keyboard: [
+          ...(!cachedRaw
+            ? [
+                [
+                  {
+                    text: '🔑 Regenerate Full Working Key',
+                    callback_data: `key:rotateask:${rec.id}`,
+                    style: 'success' as ButtonStyle,
+                  },
+                ],
+              ]
+            : []),
           [
             { text: '💻 Web & APK Code Guide', callback_data: 'ep:cat:code', style: 'primary' },
             { text: '🏠 Main Menu', callback_data: 'menu:home', style: 'success' },
+          ],
+        ],
+      });
+      return;
+    }
+
+    if (data.startsWith('key:rotateask:')) {
+      const keyId = data.slice('key:rotateask:'.length);
+      const rec = keyStore.findByIdOrPrefix(keyId);
+      if (!rec) {
+        await answerCallback(cq.id, '❌ Key not found', true);
+        return;
+      }
+      await answerCallback(cq.id);
+      await editTelegramMessage(
+        chatId,
+        messageId,
+        [
+          '🔑 <b>Regenerate API Key?</b>',
+          '━━━━━━━━━━━━━━━━━━━━━━',
+          `👤 Client: <b>${escapeHtml(rec.label)}</b>`,
+          `📦 Plan: <b>${SUBSCRIPTION_PLANS[rec.plan].label}</b> (${formatExpiry(rec.expiresAt)})`,
+          '',
+          '<i>নতুন ফুল Key তৈরি হবে (আগের Key বাতিল হয়ে যাবে, কিন্তু প্ল্যান ও মেয়াদ ঠিক থাকবে)।</i>',
+        ].join('\n'),
+        {
+          inline_keyboard: [
+            [
+              {
+                text: '✅ Yes, Generate New Full Key',
+                callback_data: `key:rotateconfirm:${rec.id}`,
+                style: 'success',
+              },
+            ],
+            [
+              {
+                text: '❌ Cancel',
+                callback_data: `key:view:${rec.id}`,
+                style: 'danger',
+              },
+            ],
+          ],
+        }
+      );
+      return;
+    }
+
+    if (data.startsWith('key:rotateconfirm:')) {
+      const keyId = data.slice('key:rotateconfirm:'.length);
+      const rotated = await keyStore.rotateKey(keyId);
+      if (!rotated) {
+        await answerCallback(cq.id, '❌ Key not found', true);
+        return;
+      }
+      cacheRecentRawKey(rotated.record.id, rotated.rawKey);
+      await answerCallback(cq.id, '✅ New Full Key Generated!');
+      const packText = buildForwardableClientPack(
+        rotated.record.label,
+        SUBSCRIPTION_PLANS[rotated.record.plan].label,
+        formatExpiry(rotated.record.expiresAt),
+        rotated.record.dailyLimit,
+        rotated.record.minuteLimit,
+        rotated.rawKey,
+        rotated.record.allowedDomains,
+        rotated.record.allowedPackages
+      );
+      await editTelegramMessage(chatId, messageId, packText, {
+        inline_keyboard: [
+          [
+            { text: '⚙️ Manage Key', callback_data: `key:view:${rotated.record.id}`, style: 'primary' },
+            { text: '🏠 Main Menu', callback_data: 'menu:home', style: 'danger' },
           ],
         ],
       });

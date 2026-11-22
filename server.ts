@@ -4409,6 +4409,7 @@ async function startServer() {
     string,
     { buf: Buffer; contentType: string; expiresAt: number }
   >();
+  let activeApiKeyStore: ZeroBloatApiKeyStore | null = null;
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -4527,8 +4528,42 @@ async function startServer() {
         .split(',')[0]
         .trim();
 
-      // 1. Block automated CLI scrapers & bots across all /api/* routes
+      const isStreamOrSubRoute =
+        req.path.startsWith('/api/mb-stream') ||
+        req.path.startsWith('/api/mb-ep-stream') ||
+        req.path.startsWith('/api/mb-subtitle-srt') ||
+        req.path.startsWith('/api/go') ||
+        req.path.startsWith('/api/ios-hls');
+
+      // Allow licensed external Website / Android APK clients holding a valid API key to use stream/subtitle fallback routes
+      const streamApiKey = isStreamOrSubRoute
+        ? String(req.headers['x-api-key'] || req.query.api_key || '').trim()
+        : '';
+      let isLicensedStreamClient = false;
+      if (isStreamOrSubRoute && streamApiKey && activeApiKeyStore) {
+        let originHost = '';
+        const rawOriginRef = String(req.headers.origin || req.headers.referer || '').trim();
+        if (rawOriginRef) {
+          try {
+            originHost = new URL(rawOriginRef).hostname.toLowerCase();
+          } catch {
+            originHost = '';
+          }
+        }
+        const appPkg = String(req.headers['x-app-package'] || '').trim();
+        isLicensedStreamClient = activeApiKeyStore.isValidKeyQuick(streamApiKey, originHost, appPkg);
+        if (isLicensedStreamClient) {
+          const reqOrigin = String(req.headers.origin || '').trim();
+          if (reqOrigin && /^https?:\/\//i.test(reqOrigin)) {
+            res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+            res.setHeader('Vary', 'Origin');
+          }
+        }
+      }
+
+      // 1. Block automated CLI scrapers & bots across all internal /api/* routes (exempt licensed APK/ExoPlayer stream clients)
       if (
+        !isLicensedStreamClient &&
         /\b(curl|wget|python|requests|urllib|httpx|aiohttp|scrapy|postman|insomnia|libwww|go-http-client|java\/|okhttp|apache-httpclient|headlesschrome|phantomjs)\b/i.test(
           ua
         )
@@ -4537,17 +4572,11 @@ async function startServer() {
         return;
       }
 
-      const isStreamOrSubRoute =
-        req.path.startsWith('/api/mb-stream') ||
-        req.path.startsWith('/api/mb-ep-stream') ||
-        req.path.startsWith('/api/mb-subtitle-srt') ||
-        req.path.startsWith('/api/go') ||
-        req.path.startsWith('/api/ios-hls');
-
-      // 2. Anti-hotlinking check on stream routes (block third-party sites embedding our streams)
+      // 2. Anti-hotlinking check on stream routes (block unlicensed third-party sites embedding our streams)
       const referer = String(req.headers.referer || '').toLowerCase();
       if (
         isStreamOrSubRoute &&
+        !isLicensedStreamClient &&
         referer &&
         !referer.includes('playlive.zeroo.click') &&
         !referer.includes('zeroo.click') &&
@@ -4556,6 +4585,7 @@ async function startServer() {
         !referer.includes('localhost') &&
         !referer.includes('127.0.0.1') &&
         !referer.includes('.run.app') &&
+        !referer.includes('.onrender.com') &&
         !referer.includes('aistudio.google.com')
       ) {
         res.status(403).send('Hotlinking prohibited by CinePulse Security Shield');
@@ -5740,6 +5770,7 @@ async function startServer() {
   // ==========================================================================================
   const apiKeyStore = new ZeroBloatApiKeyStore(__dirname);
   await apiKeyStore.init();
+  activeApiKeyStore = apiKeyStore;
 
   let telegramBotRef: ReturnType<typeof attachTelegramAdminBot> | null = null;
 
@@ -5781,6 +5812,25 @@ async function startServer() {
     resolveImdbId: (title, year, isSeries) => resolveImdbIdForTitle(title, year, isSeries),
     buildEmbedBackups: (imdbId, se, ep, title, lang) => buildEmbedBackupSources(imdbId, se, ep, title, lang),
     normalizeCards: (items) => normalizeMovieCardList(items),
+    decodeGatewayUrl: (maybeProxiedUrl: string) => {
+      try {
+        if (!maybeProxiedUrl || /^https?:\/\//i.test(maybeProxiedUrl)) return maybeProxiedUrl;
+        const parsed = new URL(maybeProxiedUrl, 'http://localhost');
+        const tok = parsed.searchParams.get('t') || '';
+        if (tok) {
+          const decoded = decodeGatewayToken(tok);
+          if (decoded && /^https?:\/\//i.test(decoded)) return decoded;
+        }
+        const fb = parsed.searchParams.get('fb') || '';
+        if (fb) {
+          const decodedFb = decodeGatewayToken(fb);
+          if (decodedFb && /^https?:\/\//i.test(decodedFb)) return decodedFb;
+        }
+      } catch {
+        // ignore invalid URL
+      }
+      return '';
+    },
     getTelegramBotStatus: () => (telegramBotRef ? (telegramBotRef.getStatus() as unknown as Record<string, unknown>) : {}),
     syncTelegramWebhook: () =>
       telegramBotRef
