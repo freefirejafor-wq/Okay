@@ -503,11 +503,14 @@ export function mountUnifiedApiV1AndAdmin(
   }
 
   function getPublicApiOrigin(req: Request): string {
-    const envOrigin = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const reqProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    if (reqHost && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqHost)) {
+      return `${reqProto}://${reqHost}`.replace(/\/+$/, '');
+    }
+    const envOrigin = (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || '').trim().replace(/\/+$/, '');
     if (envOrigin.startsWith('https://')) return envOrigin;
-    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-    return host ? `${proto}://${host}` : '';
+    return reqHost ? `${reqProto}://${reqHost}`.replace(/\/+$/, '') : '';
   }
 
   function buildStreamPlaybackHeaders(
