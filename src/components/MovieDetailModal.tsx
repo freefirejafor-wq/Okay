@@ -2248,29 +2248,24 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const isMovieBoxStream = Boolean(
     movie?.path?.startsWith('/mb/') ||
       activeSource?.id?.startsWith('mb-') ||
-      /\/_s\/v\.mp4|\/api\/mb-stream|\/api\/mb-ep-stream/i.test(activeSource?.url || '')
+      /\/api\/mb-ep-stream/i.test(activeSource?.url || '')
   );
 
-  // Enforces 0% volume & muted state during the 0s..13.5s upstream voice-tag window
-  // so external site audio tags ("this video downloaded from...") NEVER play on any device!
+  // Enforces muted audio during the 0s..7s MovieLinkBD voice-tag intro window
+  // so "this video downloaded from movielinkbd" never plays on mobile or desktop, with 0% server load!
   const syncCleanAudioVolume = (v: HTMLVideoElement) => {
     const dur = duration || v.duration || 0;
     const globalTime = useHlsBridge ? iosSegmentStartSecRef.current + v.currentTime : v.currentTime;
-    const muteWindowSec = Math.max(13.5, introSkipSec);
+    const muteWindowSec = 7;
     const inVoiceTagWindow =
       !isMovieBoxStream &&
       globalTime < muteWindowSec &&
-      (!dur || dur > muteWindowSec + 25);
+      (!dur || dur > muteWindowSec + 15);
 
     if (isMuted) {
       syncVideoAudioBooster(v, 0, true);
     } else if (inVoiceTagWindow) {
-      v.volume = 0;
-      if (useHlsBridge) {
-        v.muted = true;
-      } else {
-        v.muted = false;
-      }
+      syncVideoAudioBooster(v, 0, true);
     } else {
       syncVideoAudioBooster(v, volume, false);
     }

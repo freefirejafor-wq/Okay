@@ -68,38 +68,72 @@ const SERVER_NODES: MirrorNodeConfig[] = [
   { id: 'node-mlbd', name: 'CinePulse Bangla & South Hub', region: 'CinePulse Direct BD/Cloud', origin: 'https://pzpn8a.movielinkbd.at' },
 ];
 
-let activeMovieLinkBdOrigin = 'https://pzpn8a.movielinkbd.at';
+function getCustomMovieLinkBdOrigin(): string {
+  const raw = String(process.env.MLBD_CUSTOM_ORIGIN || '').trim().replace(/\/+$/, '');
+  return /^https?:\/\/[a-z0-9.-]+/i.test(raw) ? raw : '';
+}
+
+let activeMovieLinkBdOrigin = getCustomMovieLinkBdOrigin() || 'https://pzpn8a.movielinkbd.at';
 const MOVIELINKBD_DISCOVERY_HUBS = [
   'https://movielinkbd.at/',
   'https://movielinkbd.com/',
   'https://movielinkbd.one/',
   'https://movielinkbd.work/',
   'https://movielinkbd.shop/',
+  'https://movielinkbd.to/',
+  'https://movielinkbd.li/',
+  'https://movielinkbd.co/',
 ];
 let lastMlbdDiscoveryAt = 0;
 
 function getMirrorNodes(): MirrorNodeConfig[] {
-  return [
+  const custom = getCustomMovieLinkBdOrigin();
+  const primary = custom || activeMovieLinkBdOrigin;
+  const nodes: MirrorNodeConfig[] = [
     {
       id: 'node-mlbd',
       name: 'CinePulse Bangla & South Hub',
       region: 'CinePulse Direct BD/Cloud',
-      origin: activeMovieLinkBdOrigin,
-    },
-    {
-      id: 'node-mlbd-fallback',
-      name: 'CinePulse Bangla Mirror',
-      region: 'CinePulse Mirror Gateway',
-      origin: 'https://movielinkbd.at',
+      origin: primary,
     },
   ];
+  if (custom && activeMovieLinkBdOrigin && activeMovieLinkBdOrigin !== custom) {
+    nodes.push({
+      id: 'node-mlbd-discovered',
+      name: 'CinePulse Bangla Auto-Mirror',
+      region: 'CinePulse Auto-Discovery',
+      origin: activeMovieLinkBdOrigin,
+    });
+  }
+  nodes.push({
+    id: 'node-mlbd-fallback',
+    name: 'CinePulse Bangla Mirror',
+    region: 'CinePulse Mirror Gateway',
+    origin: 'https://movielinkbd.at',
+  });
+  return nodes;
 }
 
 async function discoverActiveMovieLinkBdOrigin(force = false): Promise<string> {
+  const custom = getCustomMovieLinkBdOrigin();
+  if (custom) {
+    activeMovieLinkBdOrigin = custom;
+    SERVER_NODES[1].origin = custom;
+    return custom;
+  }
   if (!force && Date.now() - lastMlbdDiscoveryAt < 10 * 60_000) {
     return activeMovieLinkBdOrigin;
   }
   lastMlbdDiscoveryAt = Date.now();
+  const rootHubHosts = new Set(
+    MOVIELINKBD_DISCOVERY_HUBS.map((u) => {
+      try {
+        return new URL(u).hostname.toLowerCase();
+      } catch {
+        return '';
+      }
+    }).filter(Boolean)
+  );
   for (const hubUrl of MOVIELINKBD_DISCOVERY_HUBS) {
     try {
       const res = await fetch(hubUrl, {
@@ -112,13 +146,24 @@ async function discoverActiveMovieLinkBdOrigin(force = false): Promise<string> {
       });
       if (res.ok) {
         const finalHost = new URL(res.url || hubUrl);
-        if (finalHost.hostname.endsWith('movielinkbd.at') && finalHost.hostname !== 'movielinkbd.at') {
+        const hostLower = finalHost.hostname.toLowerCase();
+        // Accept any subdomain or redirected MovieLinkBD mirror across ANY TLD (.at, .com, .to, .live, .cc, etc.)
+        if (
+          /movielinkbd\.[a-z]{2,10}$/i.test(hostLower) &&
+          !rootHubHosts.has(hostLower)
+        ) {
           activeMovieLinkBdOrigin = finalHost.origin;
           SERVER_NODES[1].origin = activeMovieLinkBdOrigin;
           return activeMovieLinkBdOrigin;
         }
         const html = await res.text();
-        const linkMatch = html.match(/https:\/\/[a-z0-9-]+\.movielinkbd\.at/i);
+        // If redirected to a completely new domain that renders MovieLinkBD movie cards, adopt it automatically!
+        if (!rootHubHosts.has(hostLower) && /class=["']movie-card["']/i.test(html)) {
+          activeMovieLinkBdOrigin = finalHost.origin;
+          SERVER_NODES[1].origin = activeMovieLinkBdOrigin;
+          return activeMovieLinkBdOrigin;
+        }
+        const linkMatch = html.match(/https:\/\/[a-z0-9-]+\.movielinkbd\.[a-z]{2,10}/i);
         if (linkMatch?.[0]) {
           activeMovieLinkBdOrigin = linkMatch[0];
           SERVER_NODES[1].origin = activeMovieLinkBdOrigin;

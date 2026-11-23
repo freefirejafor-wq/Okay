@@ -2625,10 +2625,12 @@ export function mountUnifiedApiV1AndAdmin(
         totalEpisodes: episodes.length,
         playbackHeaders: buildStreamPlaybackHeaders('', 'movielinkbd'),
         proxyHeaders: {},
+        muteIntroSeconds: 7,
+        introMuteWindow: { startSec: 0, endSec: 7 },
         directMediaCount: directSources.length,
         directMp4Count: directSources.filter((s) => s.format === 'mp4' || s.format === 'mkv').length,
         directHlsCount: directSources.filter((s) => s.format === 'hls').length,
-        sources: directSources,
+        sources: directSources.map((s) => ({ ...s, muteIntroSeconds: 7 })),
         downloads: clientDownloads,
         ...(directSources.length === 0
           ? {
@@ -2775,6 +2777,8 @@ export function mountUnifiedApiV1AndAdmin(
         imdbId,
         playbackHeaders: defaultPlaybackHeaders,
         proxyHeaders: {},
+        muteIntroSeconds: 0,
+        introMuteWindow: null,
         directMediaCount: clientDirectSources.length,
         directMp4Count: clientDirectSources.filter((s) => s.format === 'mp4').length,
         directHlsCount: clientDirectSources.filter((s) => s.format === 'hls').length,
