@@ -3479,12 +3479,27 @@ async function fetchMovieBoxCatalog(
     combinedRaw.push(...getMovieBoxHomeOperatingSubjects(rawPath));
   }
 
+  const MB_IRRELEVANT_COUNTRY_RX =
+    /\b(?:nigeria|ghana|kenya|tanzania|uganda|zimbabwe|cameroon|senegal|ethiopia|south\s*africa|congo|ivory\s*coast|cote\s*d'?ivoire|rwanda|zambia|malawi|namibia|botswana|mozambique|angola|mali|niger|benin|togo|burkina)\b/i;
+  const MB_IRRELEVANT_GENRE_RX = /\b(?:nollywood|ghallywood|yoruba|hausa|igbo|swahili)\b/i;
+  const MB_IRRELEVANT_TITLE_RX = /\b(?:tyler\s*perry|kwa\s*baba|jenifa|nollywood|ghallywood|yoruba)\b/i;
+
   const seenIds = new Set<string>();
   const cards: MovieCardItem[] = [];
   for (let i = 0; i < combinedRaw.length; i++) {
     const raw = combinedRaw[i];
     const sid = String(raw?.subjectId || '');
     if (!sid || seenIds.has(sid)) continue;
+    const rawCountry = String(raw?.countryName || raw?.country || '');
+    const rawGenre = String(raw?.genre || '');
+    const rawTitle = String(raw?.title || '');
+    if (
+      (rawCountry && MB_IRRELEVANT_COUNTRY_RX.test(rawCountry)) ||
+      (rawGenre && MB_IRRELEVANT_GENRE_RX.test(rawGenre)) ||
+      (rawTitle && MB_IRRELEVANT_TITLE_RX.test(rawTitle))
+    ) {
+      continue;
+    }
     seenIds.add(sid);
     const card = mapMovieBoxItemToCard(raw, i);
     if (card) cards.push(card);

@@ -789,15 +789,36 @@ export function mountUnifiedApiV1AndAdmin(
   }
 
   const IRRELEVANT_REGIONAL_SHELF_RX =
-    /(?:^|[\s\-_/])bet\+(?:$|[\s\-_/])|\b(?:nollywood|ghallywood|must-watch\s*black|african|africa|swahili|yoruba|hausa|ghana|nigeria|kenya|bl\s*story)\b/i;
+    /(?:^|[\s\-_/])bet\+(?:$|[\s\-_/])|\b(?:nollywood|ghallywood|must-watch\s*black|african|africa|swahili|yoruba|hausa|igbo|ghana|nigeria|kenya|bl\s*story)\b/i;
   const IRRELEVANT_REGIONAL_COUNTRY_RX =
-    /\b(?:nigeria|ghana|kenya|tanzania|uganda|zimbabwe|cameroon|senegal|ethiopia|south\s*africa)\b/i;
+    /\b(?:nigeria|ghana|kenya|tanzania|uganda|zimbabwe|cameroon|senegal|ethiopia|south\s*africa|congo|ivory\s*coast|cote\s*d'?ivoire|rwanda|zambia|malawi|namibia|botswana|mozambique|angola|mali|niger|benin|togo|burkina)\b/i;
+  const IRRELEVANT_REGIONAL_GENRE_RX = /\b(?:nollywood|ghallywood|yoruba|hausa|igbo|swahili)\b/i;
   const IRRELEVANT_HOT_SEARCH_RX = /\b(?:kwa\s*baba|sistas|tyler\s*perry|nollywood|jenifa|black\s*shows|bet\+)\b/i;
 
   function isIrrelevantForeignCard(card: TaggedApiCard): boolean {
     if (card.country && IRRELEVANT_REGIONAL_COUNTRY_RX.test(card.country)) return true;
-    if (card.genre && /\b(?:nollywood)\b/i.test(card.genre)) return true;
-    if (card.title && /\b(?:tyler\s*perry|kwa\s*baba|jenifa|nollywood|the\s+gospel\s+of\s+christmas)\b/i.test(card.title)) {
+    if (card.genre && IRRELEVANT_REGIONAL_GENRE_RX.test(card.genre)) return true;
+    if (
+      card.title &&
+      /\b(?:tyler\s*perry|kwa\s*baba|jenifa|nollywood|ghallywood|yoruba|the\s+gospel\s+of\s+christmas)\b/i.test(card.title)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function isIrrelevantRawMovieBoxSubject(raw: unknown): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    const s = raw as Record<string, unknown>;
+    const country = String(s.countryName || s.country || '').trim();
+    if (country && IRRELEVANT_REGIONAL_COUNTRY_RX.test(country)) return true;
+    const genre = String(s.genre || '').trim();
+    if (genre && IRRELEVANT_REGIONAL_GENRE_RX.test(genre)) return true;
+    const title = String(s.title || '').trim();
+    if (
+      title &&
+      /\b(?:tyler\s*perry|kwa\s*baba|jenifa|nollywood|ghallywood|yoruba|the\s+gospel\s+of\s+christmas)\b/i.test(title)
+    ) {
       return true;
     }
     return false;
@@ -1765,6 +1786,7 @@ export function mountUnifiedApiV1AndAdmin(
     const search = String(req.query.q || req.query.search || '').trim();
     const source = String(req.query.source || 'all').toLowerCase();
     const excludeAdult = shouldExcludeAdult(req, category);
+    const filterForeign = shouldFilterForeignRegional(req) && !search;
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
 
@@ -1779,7 +1801,9 @@ export function mountUnifiedApiV1AndAdmin(
       ]);
 
       const mbItems = includeMb
-        ? tagMovieBoxCards(mbRes.items).filter((c) => !excludeAdult || !c.isAdult)
+        ? tagMovieBoxCards(mbRes.items).filter(
+            (c) => (!excludeAdult || !c.isAdult) && (!filterForeign || !isIrrelevantForeignCard(c))
+          )
         : [];
       const mlbdItems = includeMlbd
         ? tagMovieLinkBdCards(mlbdRes.items).filter((c) => !excludeAdult || !c.isAdult)
@@ -2051,6 +2075,7 @@ export function mountUnifiedApiV1AndAdmin(
     const perPage = Math.max(1, Math.min(40, parseInt(String(req.query.perPage || '20'), 10) || 20));
     const source = String(req.query.source || 'moviebox').toLowerCase();
     const lang = resolveRequestLang(req);
+    const geoRegion = resolveRequestGeoRegion(req);
     const excludeAdult = shouldExcludeAdult(req);
     const filterForeign = shouldFilterForeignRegional(req);
     const includeMb = source !== 'movielinkbd';
@@ -2067,6 +2092,7 @@ export function mountUnifiedApiV1AndAdmin(
               method: 'POST',
               body: { ...filterSpec.body, page, perPage },
               lang,
+              region: geoRegion,
               cacheKey: `mb:rank-filter:${listPreset}:${page}:${perPage}`,
               cacheTtlMs: 10 * 60_000,
             })
@@ -2074,6 +2100,7 @@ export function mountUnifiedApiV1AndAdmin(
               `/wefeed-h5api-bff/ranking-list/content?id=${encodeURIComponent(resolvedId)}&page=${page}&perPage=${perPage}`,
               {
                 lang,
+                region: geoRegion,
                 cacheKey: `mb:ranking:${resolvedId}:${page}:${perPage}`,
                 cacheTtlMs: 10 * 60_000,
               }
@@ -2151,7 +2178,9 @@ export function mountUnifiedApiV1AndAdmin(
     const channelId = Math.max(1, parseInt(String(req.query.channelId || '1'), 10) || 1);
     const source = String(req.query.source || (req.query.cat ? 'all' : 'moviebox')).toLowerCase();
     const lang = resolveRequestLang(req);
+    const geoRegion = resolveRequestGeoRegion(req);
     const excludeAdult = shouldExcludeAdult(req);
+    const filterForeign = shouldFilterForeignRegional(req) && !req.query.country;
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source === 'all' || source === 'movielinkbd';
 
@@ -2160,11 +2189,12 @@ export function mountUnifiedApiV1AndAdmin(
       return String(val || '').split(',').map((s) => s.trim()).filter(Boolean);
     };
 
-    const body: Record<string, unknown> = { page, perPage, channelId };
+    // Default to 'Hottest' so MovieBox never falls back to raw Nigerian/Yoruba 'ForYou' uploads
+    const resolvedSort = String(req.query.sort || 'Hottest').trim() || 'Hottest';
+    const body: Record<string, unknown> = { page, perPage, channelId, sort: resolvedSort };
     if (req.query.genre) body.genre = String(req.query.genre);
     if (req.query.country) body.country = String(req.query.country);
     if (req.query.year) body.year = String(req.query.year);
-    if (req.query.sort) body.sort = String(req.query.sort);
     if (req.query.classify) body.classify = String(req.query.classify);
 
     const mlbdCats = splitCsv(req.query.cat || req.query.category);
@@ -2178,6 +2208,7 @@ export function mountUnifiedApiV1AndAdmin(
             method: 'POST',
             body,
             lang,
+            region: geoRegion,
             cacheKey: `mb:filter:${JSON.stringify(body)}`,
             cacheTtlMs: 5 * 60_000,
           })
@@ -2196,17 +2227,20 @@ export function mountUnifiedApiV1AndAdmin(
     ]);
 
     let filteredMbData: unknown = mbRes?.data ?? null;
-    if (includeMb && excludeAdult && mbRes?.ok && mbRes.data && typeof mbRes.data === 'object') {
-      const mbObj = mbRes.data as { items?: unknown[] };
-      if (Array.isArray(mbObj.items)) {
-        filteredMbData = {
-          ...mbObj,
-          items: mbObj.items.filter((raw) => {
-            const c = mapMovieBoxRawSubjectToCard(raw);
-            return c ? !c.isAdult : false;
-          }),
-        };
-      }
+    if (includeMb && (excludeAdult || filterForeign) && mbRes?.ok && mbRes.data && typeof mbRes.data === 'object') {
+      const mbObj = mbRes.data as { items?: unknown[]; subjectList?: unknown[] };
+      const keepRaw = (raw: unknown): boolean => {
+        if (filterForeign && isIrrelevantRawMovieBoxSubject(raw)) return false;
+        const c = mapMovieBoxRawSubjectToCard(raw);
+        if (!c) return false;
+        if (excludeAdult && c.isAdult) return false;
+        if (filterForeign && isIrrelevantForeignCard(c)) return false;
+        return true;
+      };
+      const nextObj: Record<string, unknown> = { ...mbObj };
+      if (Array.isArray(mbObj.items)) nextObj.items = mbObj.items.filter(keepRaw);
+      if (Array.isArray(mbObj.subjectList)) nextObj.subjectList = mbObj.subjectList.filter(keepRaw);
+      filteredMbData = nextObj;
     }
 
     const mlbdItems = mlbdRes
@@ -2258,6 +2292,9 @@ export function mountUnifiedApiV1AndAdmin(
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(6, parseInt(String(req.query.perPage || '6'), 10) || 6));
     const lang = resolveRequestLang(req);
+    const geoRegion = resolveRequestGeoRegion(req);
+    const excludeAdult = shouldExcludeAdult(req);
+    const filterForeign = shouldFilterForeignRegional(req);
 
     const normalizedSlug = rawPlatform.toLowerCase().replace(/[^a-z0-9]/g, '');
     const mlbdOttSlugMap: Record<string, string> = {
@@ -2301,6 +2338,7 @@ export function mountUnifiedApiV1AndAdmin(
             `/wefeed-h5api-bff/platform/play-list?page=${page}&perPage=${perPage}&platform=${encodeURIComponent(rawPlatform)}`,
             {
               lang,
+              region: geoRegion,
               cacheKey: `mb:platform:${rawPlatform}:${page}:${perPage}`,
               cacheTtlMs: 10 * 60_000,
             }
@@ -2311,7 +2349,39 @@ export function mountUnifiedApiV1AndAdmin(
         : Promise.resolve(null),
     ]);
 
-    const mlbdItems = mlbdRes ? tagMovieLinkBdCards(mlbdRes.items) : [];
+    let filteredMbPlatformData: unknown = mbRes?.data ?? null;
+    if (includeMb && (excludeAdult || filterForeign) && mbRes?.ok && mbRes.data && typeof mbRes.data === 'object') {
+      const mbObj = mbRes.data as {
+        items?: unknown[];
+        subjectList?: unknown[];
+        subjects?: unknown[];
+        monthList?: Array<{ subjects?: unknown[]; [key: string]: unknown }>;
+      };
+      const keepRaw = (raw: unknown): boolean => {
+        if (filterForeign && isIrrelevantRawMovieBoxSubject(raw)) return false;
+        const c = mapMovieBoxRawSubjectToCard(raw);
+        if (!c) return false;
+        if (excludeAdult && c.isAdult) return false;
+        if (filterForeign && isIrrelevantForeignCard(c)) return false;
+        return true;
+      };
+      const nextObj: Record<string, unknown> = { ...mbObj };
+      if (Array.isArray(mbObj.items)) nextObj.items = mbObj.items.filter(keepRaw);
+      if (Array.isArray(mbObj.subjectList)) nextObj.subjectList = mbObj.subjectList.filter(keepRaw);
+      if (Array.isArray(mbObj.subjects)) nextObj.subjects = mbObj.subjects.filter(keepRaw);
+      if (Array.isArray(mbObj.monthList)) {
+        nextObj.monthList = mbObj.monthList.map((m) =>
+          m && typeof m === 'object' && Array.isArray(m.subjects)
+            ? { ...m, subjects: m.subjects.filter(keepRaw) }
+            : m
+        );
+      }
+      filteredMbPlatformData = nextObj;
+    }
+
+    const mlbdItems = mlbdRes
+      ? tagMovieLinkBdCards(mlbdRes.items).filter((c) => !excludeAdult || !c.isAdult)
+      : [];
     const ok = Boolean((mbRes && mbRes.ok) || (mlbdRes && mlbdItems.length > 0));
     res.status(ok ? 200 : mbRes?.status || 502).json({
       ok,
@@ -2321,8 +2391,13 @@ export function mountUnifiedApiV1AndAdmin(
       perPage,
       lang,
       availableMlbdOtts: MLBD_OTT_PLATFORMS.map((o) => o.slug),
-      data: includeMb && mbRes?.ok ? mbRes.data : includeMlbd ? { items: mlbdItems, maxPage: mlbdRes?.maxPage || 1 } : mbRes?.data ?? null,
-      moviebox: includeMb ? mbRes?.data ?? null : null,
+      data:
+        includeMb && mbRes?.ok
+          ? filteredMbPlatformData
+          : includeMlbd
+            ? { items: mlbdItems, maxPage: mlbdRes?.maxPage || 1 }
+            : filteredMbPlatformData,
+      moviebox: includeMb ? filteredMbPlatformData : null,
       movielinkbd: includeMlbd
         ? {
             source: 'movielinkbd',
@@ -2946,11 +3021,31 @@ export function mountUnifiedApiV1AndAdmin(
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(36, parseInt(String(req.query.perPage || '24'), 10) || 24));
     const lang = resolveRequestLang(req);
+    const geoRegion = resolveRequestGeoRegion(req);
+    const excludeAdult = shouldExcludeAdult(req);
+    const filterForeign = shouldFilterForeignRegional(req);
     const r = await callMovieBoxUpstream(
       `/wefeed-h5api-bff/upcoming-subject-list?page=${page}&perPage=${perPage}`,
-      { lang, cacheKey: `mb:upcoming:${page}:${perPage}`, cacheTtlMs: 20 * 60_000 }
+      { lang, region: geoRegion, cacheKey: `mb:upcoming:${page}:${perPage}`, cacheTtlMs: 20 * 60_000 }
     );
-    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, lang, data: r.data });
+    let payload: unknown = r.data;
+    if (r.ok && (excludeAdult || filterForeign) && r.data && typeof r.data === 'object') {
+      const obj = r.data as { items?: unknown[]; subjectList?: unknown[]; subjects?: unknown[] };
+      const keepRaw = (raw: unknown): boolean => {
+        if (filterForeign && isIrrelevantRawMovieBoxSubject(raw)) return false;
+        const c = mapMovieBoxRawSubjectToCard(raw);
+        if (!c) return false;
+        if (excludeAdult && c.isAdult) return false;
+        if (filterForeign && isIrrelevantForeignCard(c)) return false;
+        return true;
+      };
+      const nextObj: Record<string, unknown> = { ...obj };
+      if (Array.isArray(obj.items)) nextObj.items = obj.items.filter(keepRaw);
+      if (Array.isArray(obj.subjectList)) nextObj.subjectList = obj.subjectList.filter(keepRaw);
+      if (Array.isArray(obj.subjects)) nextObj.subjects = obj.subjects.filter(keepRaw);
+      payload = nextObj;
+    }
+    res.status(r.ok ? 200 : r.status).json({ ok: r.ok, lang, data: payload });
   });
 
   // 18. BOTTOM TABS CONFIG (#17)
@@ -2995,6 +3090,7 @@ export function mountUnifiedApiV1AndAdmin(
   app.get('/api/v1/updates-24h', async (req: Request, res: Response) => {
     const source = String(req.query.source || 'all').toLowerCase();
     const excludeAdult = shouldExcludeAdult(req);
+    const filterForeign = shouldFilterForeignRegional(req);
     const includeMb = source !== 'movielinkbd';
     const includeMlbd = source !== 'moviebox';
     try {
@@ -3010,7 +3106,9 @@ export function mountUnifiedApiV1AndAdmin(
         ? tagMovieLinkBdCards(mlbdRes.items).filter((c) => !excludeAdult || !c.isAdult)
         : [];
       const mbItems = includeMb
-        ? tagMovieBoxCards(mbRes.items).filter((c) => !excludeAdult || !c.isAdult)
+        ? tagMovieBoxCards(mbRes.items).filter(
+            (c) => (!excludeAdult || !c.isAdult) && (!filterForeign || !isIrrelevantForeignCard(c))
+          )
         : [];
       res.json({
         ok: true,
@@ -3044,6 +3142,9 @@ export function mountUnifiedApiV1AndAdmin(
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const perPage = Math.max(1, Math.min(30, parseInt(String(req.query.perPage || '20'), 10) || 20));
     const lang = resolveRequestLang(req);
+    const geoRegion = resolveRequestGeoRegion(req);
+    const excludeAdult = shouldExcludeAdult(req);
+    const filterForeign = shouldFilterForeignRegional(req);
     const wantTrailers = type !== 'shorttv';
     const wantShortTv = type !== 'trailers';
 
@@ -3077,10 +3178,22 @@ export function mountUnifiedApiV1AndAdmin(
 
     const toReelItem = (raw: unknown, reelType: 'trailer' | 'shorttv'): ReelFeedItem | null => {
       if (!raw || typeof raw !== 'object') return null;
+      if (filterForeign && isIrrelevantRawMovieBoxSubject(raw)) return null;
       const s = raw as Record<string, unknown>;
       const subjectId = String(s.subjectId || '').trim();
       const title = String(s.title || '').trim();
       if (!subjectId || !title) return null;
+      if (
+        excludeAdult &&
+        detectAdultContent({
+          isPornographic: s.isPornographic,
+          title,
+          genre: String(s.genre || ''),
+          description: String(s.description || ''),
+        })
+      ) {
+        return null;
+      }
 
       const detailPath = String(s.detailPath || 'movie').trim();
       const coverObj = (s.cover && typeof s.cover === 'object' ? s.cover : {}) as Record<string, unknown>;
@@ -3140,6 +3253,7 @@ export function mountUnifiedApiV1AndAdmin(
         wantTrailers
           ? callMovieBoxUpstream(`/wefeed-h5api-bff/subject/trending?page=${page}&perPage=${Math.max(24, perPage)}`, {
               lang,
+              region: geoRegion,
               cacheKey: `mb:reels:trend:${page}:${perPage}`,
               cacheTtlMs: 5 * 60_000,
             })
@@ -3149,6 +3263,7 @@ export function mountUnifiedApiV1AndAdmin(
               method: 'POST',
               body: { page, perPage: 24, channelId: 1, sort: 'Hottest' },
               lang,
+              region: geoRegion,
               cacheKey: `mb:reels:mv:${page}`,
               cacheTtlMs: 5 * 60_000,
             })
@@ -3158,6 +3273,7 @@ export function mountUnifiedApiV1AndAdmin(
               method: 'POST',
               body: { page, perPage: 24, channelId: 2, sort: 'Hottest' },
               lang,
+              region: geoRegion,
               cacheKey: `mb:reels:tv:${page}`,
               cacheTtlMs: 5 * 60_000,
             })
@@ -3167,6 +3283,7 @@ export function mountUnifiedApiV1AndAdmin(
               method: 'POST',
               body: { page, perPage, channelId: 7, sort: 'Hottest' },
               lang,
+              region: geoRegion,
               cacheKey: `mb:reels:shorttv:${page}:${perPage}`,
               cacheTtlMs: 5 * 60_000,
             })

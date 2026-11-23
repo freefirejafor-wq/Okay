@@ -2251,6 +2251,11 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
       /\/api\/mb-ep-stream/i.test(activeSource?.url || '')
   );
 
+  const isInMlbdIntroMute =
+    !isMovieBoxStream &&
+    currentTime < 7 &&
+    (!duration || duration > 22);
+
   // Enforces muted audio during the 0s..7s MovieLinkBD voice-tag intro window
   // so "this video downloaded from movielinkbd" never plays on mobile or desktop, with 0% server load!
   const syncCleanAudioVolume = (v: HTMLVideoElement) => {
@@ -4152,7 +4157,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                       WebkitUserSelect: 'none',
                       userSelect: 'none',
                     }}
-                    muted={isMuted}
+                    muted={isMuted || isInMlbdIntroMute}
                     controls={false}
                     playsInline
                     autoPlay
@@ -4629,8 +4634,8 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     className="hidden pointer-events-none w-0 h-0 opacity-0"
                   />
 
-                  {/* iOS 1-Tap Unmute Pill if Safari blocked unmuted autoplay after 13.5s */}
-                  {autoMutedForiOS && isMuted && currentTime >= 13.5 && !isMiniPlayer && (
+                  {/* iOS 1-Tap Unmute Pill if Safari blocked unmuted autoplay after 7s */}
+                  {autoMutedForiOS && isMuted && currentTime >= 7 && !isMiniPlayer && (
                     <button
                       type="button"
                       onClick={(e) => {

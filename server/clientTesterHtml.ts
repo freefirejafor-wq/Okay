@@ -312,9 +312,30 @@ export function renderClientTesterHtml(): string {
     const loadSource = (srcObj) => {
       const target = srcObj.proxyUrl || srcObj.url || '';
       if (!/^https?:\\/\\//i.test(target)) return;
+      const muteSec = Number(
+        srcObj.muteIntroSeconds ||
+        data.muteIntroSeconds ||
+        (data.source === 'movielinkbd' ? 7 : 0)
+      ) || 0;
+      let introUnmuted = false;
+      video.ontimeupdate = null;
+      if (muteSec > 0) {
+        video.muted = true;
+        video.ontimeupdate = () => {
+          if (video.currentTime < muteSec) {
+            if (!video.muted) video.muted = true;
+          } else if (!introUnmuted) {
+            introUnmuted = true;
+            video.muted = false;
+          }
+        };
+      } else {
+        video.muted = false;
+      }
       video.src = target;
       $('playerHint').textContent =
         'Playing: ' + (srcObj.qualityLabel || srcObj.name || 'Direct Stream') +
+        (muteSec > 0 ? ' · Auto-Mute Intro: 0-' + muteSec + 's' : '') +
         ' · Direct APK URL: ' + (srcObj.url || '').slice(0, 90);
     };
 

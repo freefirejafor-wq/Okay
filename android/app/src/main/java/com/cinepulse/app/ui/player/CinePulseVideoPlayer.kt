@@ -167,6 +167,14 @@ fun CinePulseVideoPlayer(
 
     var loudnessEnhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
 
+    val isMlbdIntroMuteSource = remember(currentSource?.url, currentSource?.referer) {
+        val u = currentSource?.url.orEmpty()
+        val r = currentSource?.referer.orEmpty()
+        r.contains("movielinkbd", ignoreCase = true) ||
+            u.contains("movielink", ignoreCase = true) ||
+            u.contains("fsldownload", ignoreCase = true)
+    }
+
     LaunchedEffect(currentSource?.url, okHttpFactory) {
         val streamUrl = currentSource?.url.orEmpty()
         errorMessage = null
@@ -175,6 +183,7 @@ fun CinePulseVideoPlayer(
             return@LaunchedEffect
         }
         isBuffering = true
+        exoPlayer.volume = if (isMlbdIntroMuteSource && resumeSeekSeconds < 7L) 0f else 1f
         val mediaSource = DefaultMediaSourceFactory(okHttpFactory)
             .createMediaSource(MediaItem.fromUri(streamUrl))
         exoPlayer.setMediaSource(mediaSource)
@@ -278,12 +287,20 @@ fun CinePulseVideoPlayer(
         }
     }
 
-    LaunchedEffect(exoPlayer) {
+    LaunchedEffect(exoPlayer, isMlbdIntroMuteSource) {
         var tickCount = 0
         while (true) {
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             val d = exoPlayer.duration
             if (d > 0L) durationMs = d
+
+            val shouldMuteIntro = isMlbdIntroMuteSource &&
+                currentPosMs < 7_000L &&
+                (durationMs <= 0L || durationMs > 22_000L)
+            val targetVol = if (shouldMuteIntro) 0f else 1f
+            if (exoPlayer.volume != targetVol) {
+                exoPlayer.volume = targetVol
+            }
 
             if (tickCount % 8 == 0 && subtitlesEnabled && subtitleResult != null) {
                 onExtendSubtitleTranslation(currentPosMs)
