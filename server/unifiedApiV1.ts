@@ -2790,17 +2790,26 @@ export function mountUnifiedApiV1AndAdmin(
       let resolvedEp = ep;
       let playRes = await bridge.fetchMbPlayStreams(subjectId, detailPath, resolvedSe, resolvedEp, title, lang, '');
 
-      // Only auto-detect Series S01E01 when the caller did NOT explicitly specify se/ep!
-      // If the caller explicitly asked for a specific season/episode (e.g. se=2&ep=5),
-      // NEVER silently substitute a different season or episode!
-      if (playRes.sources.length === 0 && !hasExplicitSe && !hasExplicitEp && resolvedSe === 0 && resolvedEp === 0) {
+      // Safe bidirectional fallback between Movie (se=0, ep=0) and Series Ep 1 (se=1, ep=1):
+      // Many client APKs pass se=0&ep=0 for ShortTV/Series OR se=1&ep=1 by default for Movies (e.g. Godzilla Minus Zero).
+      // We still NEVER substitute a different episode when a caller asks for S02+ or E02+ (e.g. se=2&ep=5).
+      if (playRes.sources.length === 0 && resolvedSe === 0 && resolvedEp === 0) {
         const seriesFallback = await bridge.fetchMbPlayStreams(subjectId, detailPath, 1, 1, title, lang, '');
         if (seriesFallback.sources.length > 0) {
           playRes = seriesFallback;
           resolvedSe = 1;
           resolvedEp = 1;
         }
-      } else if (playRes.sources.length === 0 && (hasExplicitSe || hasExplicitEp)) {
+      } else if (playRes.sources.length === 0 && resolvedSe === 1 && resolvedEp === 1) {
+        const movieFallback = await bridge.fetchMbPlayStreams(subjectId, detailPath, 0, 0, title, lang, '');
+        if (movieFallback.sources.length > 0) {
+          playRes = movieFallback;
+          resolvedSe = 0;
+          resolvedEp = 0;
+        }
+      }
+
+      if (playRes.sources.length === 0) {
         res.status(404).json({
           ok: false,
           source: 'moviebox',
