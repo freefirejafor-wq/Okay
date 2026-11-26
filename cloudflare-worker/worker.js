@@ -430,7 +430,9 @@ async function handleApiGateway(request, url, originUrl, ctx) {
     }
 
     const upstreamResp = await forwardToOrigin(request, url, originUrl);
-    if (upstreamResp.status === 200) {
+    const originCc = (upstreamResp.headers.get('cache-control') || '').toLowerCase();
+    const originSkip = (upstreamResp.headers.get('x-cinepulse-cache') || '').toLowerCase() === 'skip';
+    if (upstreamResp.status === 200 && !originSkip && !originCc.includes('no-store')) {
       const cacheHeaders = new Headers(upstreamResp.headers);
       cacheHeaders.set('Cache-Control', `public, max-age=${ttlSec}`);
       cacheHeaders.set('X-CinePulse-Edge', 'MISS');
@@ -446,6 +448,11 @@ async function handleApiGateway(request, url, originUrl, ctx) {
         );
       }
       return new Response(forClient, { status: 200, headers: cacheHeaders });
+    }
+    if (upstreamResp.status === 200 && (originSkip || originCc.includes('no-store'))) {
+      const bypassHeaders = new Headers(upstreamResp.headers);
+      bypassHeaders.set('X-CinePulse-Edge', 'BYPASS-EMPTY');
+      return new Response(upstreamResp.body, { status: 200, headers: bypassHeaders });
     }
     return upstreamResp;
   }

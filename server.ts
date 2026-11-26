@@ -607,6 +607,8 @@ function getOrderedNodes(preferredNodeId?: string): MirrorNodeConfig[] {
   return [preferred, ...nodes.filter((n) => n.id !== preferredNodeId)];
 }
 
+let mlbdCloudflareBlockedUntil = 0;
+
 async function fetchFromMirrors(
   targetPath: string,
   preferredNodeId?: string
@@ -616,6 +618,11 @@ async function fetchFromMirrors(
     : targetPath.startsWith('/')
       ? targetPath
       : `/${targetPath}`;
+
+  const customOrigin = getCustomMovieLinkBdOrigin();
+  if (!customOrigin && mlbdCloudflareBlockedUntil > Date.now()) {
+    throw new Error('MovieLinkBD mirror temporarily behind Cloudflare challenge');
+  }
 
   const orderedNodes = getOrderedNodes(preferredNodeId);
 
@@ -635,6 +642,9 @@ async function fetchFromMirrors(
           Referer: `${node.origin}/`,
         },
       });
+      if (res.status === 403 || res.status === 503) {
+        throw new Error(`CF_BLOCK_${res.status}`);
+      }
       if (!res.ok && res.status !== 404) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -646,9 +656,10 @@ async function fetchFromMirrors(
           !html.includes('mlbdInlinePlayerData') &&
           !html.includes('<div class="n">404</div>'))
       ) {
-        throw new Error('Challenge or incomplete HTML');
+        throw new Error('CF_CHALLENGE_HTML');
       }
       const finalOrigin = new URL(res.url || url).origin;
+      mlbdCloudflareBlockedUntil = 0;
       return { html, finalOrigin, activeNodeId: node.id };
     } finally {
       clearTimeout(timer);
@@ -669,7 +680,7 @@ async function fetchFromMirrors(
     // Race top 2 mirror nodes in parallel for sub-second response!
     try {
       const winner = await Promise.any(
-        orderedNodes.slice(0, 2).map((node) => attemptNode(node, 4500))
+        orderedNodes.slice(0, 2).map((node) => attemptNode(node, 3500))
       );
       pruneCacheMap(mirrorHtmlCache, 12);
       mirrorHtmlCache.set(mirrorKey, { data: winner, expiresAt: Date.now() + 30_000 });
@@ -677,7 +688,7 @@ async function fetchFromMirrors(
     } catch {
       for (const node of orderedNodes.slice(2)) {
         try {
-          const fallbackWinner = await attemptNode(node, 5000);
+          const fallbackWinner = await attemptNode(node, 3500);
           pruneCacheMap(mirrorHtmlCache, 12);
           mirrorHtmlCache.set(mirrorKey, { data: fallbackWinner, expiresAt: Date.now() + 30_000 });
           return fallbackWinner;
@@ -685,6 +696,10 @@ async function fetchFromMirrors(
           // try next
         }
       }
+    }
+    if (!customOrigin) {
+      // Short 90s cooldown when all MovieLinkBD mirrors are Cloudflare-challenged so API stays sub-300ms
+      mlbdCloudflareBlockedUntil = Date.now() + 90_000;
     }
     throw new Error('All cinema stream nodes unreachable');
   })();
@@ -2660,7 +2675,7 @@ function mapCategoryToMovieBoxFilter(rawPath: string, page = 1): Record<string, 
   } else if (p.includes('bollywood') || p.includes('hindi')) {
     payload.channelId = 1;
     payload.country = 'India';
-    payload.sort = 'Latest';
+    payload.sort = 'Hottest';
   } else if (p.includes('tamil') || p.includes('telugu') || p.includes('malayalam') || p.includes('kannada') || p.includes('punjabi') || p.includes('gujrati') || p.includes('marathi')) {
     payload.channelId = 1;
     payload.country = 'India';
@@ -2738,7 +2753,19 @@ function mapCategoryToMovieBoxFilter(rawPath: string, page = 1): Record<string, 
 
 function mapMovieBoxItemToCard(raw: any, index = 0): MovieCardItem | null {
   if (!raw || !raw.subjectId || !raw.title) return null;
-  if (Number(raw.subjectType) === 9) return null; // Exclude Sports clips
+  const rawSubjectType = Number(raw.subjectType) || 1;
+  if (rawSubjectType === 9 || rawSubjectType === 6) return null; // Exclude Sports clips (9) & YouTube Music/Song clips (6)
+  const rawTitleCheck = String(raw.title).trim();
+  const rawDurationSec = Number(raw.duration || 0) || 0;
+  if (
+    /\b(?:lyrical|full\s*video\s*song|official\s*(?:music\s*)?video|video\s*song|audio\s*song|jukebox|dj\s*remix|\(remix\)|promo\s*song|theme\s*song|ost\s*video)\b/i.test(
+      rawTitleCheck
+    ) ||
+    ((rawTitleCheck.match(/\|/g) || []).length >= 3 && rawDurationSec > 0 && rawDurationSec < 1200) ||
+    (rawTitleCheck.match(/\|/g) || []).length >= 4
+  ) {
+    return null;
+  }
   const subjectId = String(raw.subjectId).trim();
   const detailSlug = raw.detailPath
     ? String(raw.detailPath).trim()
@@ -2747,7 +2774,7 @@ function mapMovieBoxItemToCard(raw: any, index = 0): MovieCardItem | null {
         .replace(/[^a-z0-9-]+/g, '-')
         .replace(/^-+|-+$/g, '');
   const itemPath = `/mb/${subjectId}/${detailSlug || 'movie'}`;
-  const rawTitle = String(raw.title).trim();
+  const rawTitle = rawTitleCheck;
   const year = raw.releaseDate ? String(raw.releaseDate).split('-')[0] : '';
   const hasYearInTitle = /\b(19|20)\d{2}\b/.test(rawTitle);
   const displayTitle = year && !hasYearInTitle ? `${rawTitle} (${year})` : rawTitle;
@@ -3486,6 +3513,7 @@ async function fetchMovieBoxCatalog(
 
   const seenIds = new Set<string>();
   const cards: MovieCardItem[] = [];
+  const isBollywoodCategory = normalizedRawPath === '/bollywood' || normalizedRawPath === '/language/hindi';
   for (let i = 0; i < combinedRaw.length; i++) {
     const raw = combinedRaw[i];
     const sid = String(raw?.subjectId || '');
@@ -3500,10 +3528,25 @@ async function fetchMovieBoxCatalog(
     ) {
       continue;
     }
+    // Keep /bollywood strictly Bollywood/Hindi (filter out regional South tags like [Telugu], [Tamil], [Malayalam], [Kannada])
+    if (
+      isBollywoodCategory &&
+      /\[(telugu|tamil|malayalam|kannada|punjabi|marathi|gujarati|bhojpuri)\]/i.test(rawTitle) &&
+      !/\[hindi\]/i.test(rawTitle)
+    ) {
+      continue;
+    }
     seenIds.add(sid);
     const card = mapMovieBoxItemToCard(raw, i);
     if (card) cards.push(card);
   }
+
+  // Demote [CAM] / HDTC / HDTS prints below clean HD releases so catalog tops stay crisp
+  cards.sort((a, b) => {
+    const aCam = /\[cam\]|\bhdtc\b|\bhdts\b/i.test(a.title) ? 1 : 0;
+    const bCam = /\[cam\]|\bhdtc\b|\bhdts\b/i.test(b.title) ? 1 : 0;
+    return aCam - bCam;
+  });
 
   return { items: cards, maxPage };
 }
