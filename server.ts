@@ -6089,7 +6089,7 @@ async function startServer(serverless = false): Promise<express.Express> {
         ];
 
     // Cloudflare Worker Edge Offload: redirect non-HLS video streams directly to the Cloudflare Edge Worker
-    // so 0 bytes of video bandwidth or RAM pass through Render!
+    // so 0 bytes of video bandwidth or RAM pass through Vercel/Render!
     if (isCloudflareEdgeEnabled() && !/\.m3u8(\?|$)/i.test(targetUrl)) {
       const cfUrl = buildCloudflareEdgeUrl(targetUrl, {
         kind: 'stream',
@@ -6103,6 +6103,16 @@ async function startServer(serverless = false): Promise<express.Express> {
         res.redirect(302, cfUrl);
         return;
       }
+    }
+
+    // Zero-Bandwidth Download Protection: never pipe large multi-GB download files through Vercel/Node;
+    // redirect client downloads directly to the upstream CDN (0 bytes server bandwidth & 0 MB storage).
+    if (isDownload && !/\.m3u8(\?|$)/i.test(targetUrl)) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('X-CinePulse-Edge', 'REDIRECT-DIRECT-DOWNLOAD');
+      res.redirect(302, targetUrl);
+      return;
     }
 
     // Special HLS (.m3u8) Manifest Proxy with automatic segment URL rewriting so Web HLS.js + ExoPlayer work with ZERO CORS/Referer errors!

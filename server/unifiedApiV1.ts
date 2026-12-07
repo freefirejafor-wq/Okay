@@ -746,11 +746,16 @@ export function mountUnifiedApiV1AndAdmin(
       const resolved = toClientPlayableUrl(btn.url, apiOrigin, rawApiKey);
       const finalUrl = resolved.url || btn.url;
       const isDirectMedia = Boolean(resolved.isDirectMedia) && !isMlbdHtmlDownloadPageUrl(finalUrl);
+      // Only attach a download proxyUrl if it is offloaded to Cloudflare Worker Edge (0 bytes on Vercel/Render!)
+      const edgeOnlyProxy =
+        resolved.proxyUrl && resolved.proxyUrl.includes('workers.dev')
+          ? resolved.proxyUrl
+          : undefined;
       return {
         ...btn,
         url: finalUrl,
         isDirectMedia,
-        ...(isDirectMedia && resolved.proxyUrl ? { proxyUrl: resolved.proxyUrl } : {}),
+        ...(isDirectMedia && edgeOnlyProxy ? { proxyUrl: edgeOnlyProxy } : {}),
         ...(isDirectMedia ? { headers: buildStreamPlaybackHeaders(finalUrl) } : {}),
       };
     });

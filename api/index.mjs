@@ -1967,7 +1967,25 @@ function renderClientTesterHtml() {
       <input id="apiKeyInput" type="text" class="mono" placeholder="Paste your cp_live_... API key here" autocomplete="off" />
       <button id="checkKeyBtn">Verify Key &amp; Quota</button>
     </div>
+    <div class="btn-row" style="margin-top: 8px;">
+      <button id="demoPlayMbBtn" class="blue">&#9654; Demo Play: MovieBox HD</button>
+      <button id="demoPlayMlbdBtn" class="blue">&#9654; Demo Play: MovieLinkBD</button>
+      <button id="demoReelsBtn" class="sec">&#9654; Demo Play: Reels</button>
+    </div>
+    <div class="hint">Tip: Paste your trial API key above and tap any <strong>Demo Play</strong> button to watch live playback immediately.</div>
     <div id="keyStatusBar" class="status-bar hidden"></div>
+  </div>
+
+  <!-- Live Video Stream Preview (auto-appears right under Step 1 when Demo Play or /stream returns playable MP4) -->
+  <div id="playerCard" class="card hidden">
+    <div class="card-title">
+      <span>Live Stream Preview (Web + APK Ready)</span>
+      <div class="btn-row" id="qualityBtns"></div>
+    </div>
+    <div class="video-box">
+      <video id="previewVideo" controls playsinline preload="metadata"></video>
+    </div>
+    <div class="hint" id="playerHint"></div>
   </div>
 
   <!-- 2. Parameters & Quick Endpoint Actions -->
@@ -2068,19 +2086,7 @@ function renderClientTesterHtml() {
     <div id="copyFeedback" class="hint"></div>
   </div>
 
-  <!-- 3. Live Video Stream Preview (auto-appears when /stream returns MP4 sources) -->
-  <div id="playerCard" class="card hidden">
-    <div class="card-title">
-      <span>Live Stream Preview</span>
-      <div class="btn-row" id="qualityBtns"></div>
-    </div>
-    <div class="video-box">
-      <video id="previewVideo" controls playsinline></video>
-    </div>
-    <div class="hint" id="playerHint"></div>
-  </div>
-
-  <!-- 4. Live JSON Response -->
+  <!-- 3. Live JSON Response -->
   <div class="card">
     <div class="card-title">
       <span>3. Live JSON Response</span>
@@ -2182,10 +2188,13 @@ function renderClientTesterHtml() {
         video.muted = false;
       }
       video.src = target;
+      video.play().catch(() => {});
+      const isEdge = target.includes('workers.dev');
       $('playerHint').textContent =
         'Playing: ' + (srcObj.qualityLabel || srcObj.name || 'Direct Stream') +
+        (isEdge ? ' \xB7 Cloudflare Edge (0 Server Load)' : ' \xB7 Direct/Proxy Ready') +
         (muteSec > 0 ? ' \xB7 Auto-Mute Intro: 0-' + muteSec + 's' : '') +
-        ' \xB7 Direct APK URL: ' + (srcObj.url || '').slice(0, 90);
+        ' \xB7 APK Direct CDN URL: ' + (srcObj.url || '').slice(0, 85);
     };
 
     playable.slice(0, 5).forEach((srcObj, idx) => {
@@ -2197,6 +2206,9 @@ function renderClientTesterHtml() {
     });
 
     loadSource(playable[0]);
+    try {
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } catch {}
   }
 
   async function executeRequest(pathStr) {
@@ -2279,6 +2291,43 @@ function renderClientTesterHtml() {
   }
 
   $('checkKeyBtn').addEventListener('click', () => executeRequest('/api/v1/status'));
+  $('demoPlayMbBtn').addEventListener('click', () => {
+    const q = encodeURIComponent(($('queryInput').value || 'Squid Game').trim());
+    const se = encodeURIComponent($('seasonInput').value || '1');
+    const ep = encodeURIComponent($('episodeInput').value || '1');
+    executeRequest('/api/v1/stream?title=' + q + '&se=' + se + '&ep=' + ep);
+  });
+  $('demoPlayMlbdBtn').addEventListener('click', async () => {
+    const key = ($('apiKeyInput').value || '').trim();
+    if (!key) {
+      $('jsonOut').textContent = 'Please paste your API key in Step 1 first.';
+      $('respMeta').textContent = 'Missing API key';
+      return;
+    }
+    $('respMeta').textContent = 'Finding playable MovieLinkBD title...';
+    $('jsonOut').textContent = 'Loading MovieLinkBD catalog to launch instant demo video...';
+    try {
+      const catRes = await fetch('/api/v1/catalog?category=/&page=1&source=movielinkbd', {
+        headers: { 'x-api-key': key },
+      });
+      const catData = await catRes.json();
+      const firstMovie = Array.isArray(catData && catData.items)
+        ? catData.items.find((it) => it && it.path && String(it.path).startsWith('/movie/')) || catData.items[0]
+        : null;
+      if (firstMovie && firstMovie.path) {
+        await executeRequest('/api/v1/stream?path=' + encodeURIComponent(firstMovie.path));
+      } else {
+        await executeRequest('/api/v1/catalog?category=/&page=1&source=movielinkbd');
+      }
+    } catch (err) {
+      $('respMeta').textContent = 'Demo Error';
+      $('jsonOut').textContent = String(err && err.message ? err.message : err);
+    }
+  });
+  $('demoReelsBtn').addEventListener('click', () => {
+    const lang = encodeURIComponent($('langSelect').value || 'en');
+    executeRequest('/api/v1/reels?type=all&page=1&perPage=10&lang=' + lang);
+  });
   $('sendCustomBtn').addEventListener('click', () => executeRequest($('customPathInput').value));
   $('runSelectedBtn').addEventListener('click', () => {
     executeRequest(buildPath($('endpointSelect').value));
@@ -3027,11 +3076,12 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
       const resolved = toClientPlayableUrl(btn.url, apiOrigin, rawApiKey);
       const finalUrl = resolved.url || btn.url;
       const isDirectMedia = Boolean(resolved.isDirectMedia) && !isMlbdHtmlDownloadPageUrl(finalUrl);
+      const edgeOnlyProxy = resolved.proxyUrl && resolved.proxyUrl.includes("workers.dev") ? resolved.proxyUrl : void 0;
       return {
         ...btn,
         url: finalUrl,
         isDirectMedia,
-        ...isDirectMedia && resolved.proxyUrl ? { proxyUrl: resolved.proxyUrl } : {},
+        ...isDirectMedia && edgeOnlyProxy ? { proxyUrl: edgeOnlyProxy } : {},
         ...isDirectMedia ? { headers: buildStreamPlaybackHeaders(finalUrl) } : {}
       };
     });
@@ -11960,6 +12010,13 @@ async function startServer(serverless = false) {
         res.redirect(302, cfUrl);
         return;
       }
+    }
+    if (isDownload && !/\.m3u8(\?|$)/i.test(targetUrl)) {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Referrer-Policy", "no-referrer");
+      res.setHeader("X-CinePulse-Edge", "REDIRECT-DIRECT-DOWNLOAD");
+      res.redirect(302, targetUrl);
+      return;
     }
     if (/\.m3u8(\?|$)/i.test(targetUrl) && !isDownload) {
       try {
