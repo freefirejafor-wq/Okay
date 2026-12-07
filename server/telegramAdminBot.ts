@@ -121,8 +121,14 @@ export function attachTelegramAdminBot(
   const hfSpaceUrl = process.env.SPACE_HOST
     ? `https://${stripWrappingQuotes(process.env.SPACE_HOST).replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
     : '';
+  const vercelHost = stripWrappingQuotes(
+    process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || ''
+  )
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
+  const vercelUrl = vercelHost ? `https://${vercelHost}` : '';
   const externalUrl = stripWrappingQuotes(
-    process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || hfSpaceUrl || ''
+    process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || hfSpaceUrl || vercelUrl || ''
   ).replace(/\/+$/, '');
 
   const status: TelegramBotStatus = {
@@ -1962,6 +1968,8 @@ export function attachTelegramAdminBot(
       }
 
       if (res.mode === 'polling' && res.ok) {
+        // Never start infinite long-polling loops inside serverless environments (Vercel)
+        if (process.env.VERCEL) return;
         let offset = 0;
         const poll = async () => {
           try {

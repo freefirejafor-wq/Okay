@@ -101,23 +101,26 @@ export class ZeroBloatApiKeyStore {
   private dailyBuckets = new Map<string, { day: string; count: number }>();
 
   constructor(baseDir: string) {
-    this.dataDir = path.resolve(baseDir, '.data');
+    const resolvedBase = process.env.VERCEL ? '/tmp/cinepulse-data' : baseDir;
+    this.dataDir = path.resolve(resolvedBase, '.data');
     this.filePath = path.resolve(this.dataDir, 'api-keys.json');
     if (!this.filePath.startsWith(this.dataDir + path.sep)) {
       throw new Error('Invalid data directory path');
     }
-    const envSecret = (process.env.SESSION_SECRET || '').trim();
+    const envSecret = (process.env.SESSION_SECRET || process.env.ADMIN_API_SECRET || '').trim();
     this.sessionSecret = envSecret
       ? crypto.createHash('sha256').update(envSecret).digest()
       : crypto.randomBytes(32);
 
     // Lazy flush at most once every 60 seconds -> keeps Free Upstash Redis under ~1,440 writes/day even at 100k API hits!
-    setInterval(() => {
-      if (this.dirty) {
-        void this.persistNow().catch(() => {});
-      }
-      this.pruneEphemeralBuckets();
-    }, 60_000).unref();
+    if (!process.env.VERCEL) {
+      setInterval(() => {
+        if (this.dirty) {
+          void this.persistNow().catch(() => {});
+        }
+        this.pruneEphemeralBuckets();
+      }, 60_000).unref();
+    }
   }
 
   private getUpstashConfig(): { url: string; token: string } | null {

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:vercel": "esbuild server/vercelEntry.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=api/index.mjs && vite build",
     "build:github": "node scripts/generate-static-db.mjs && vite build",
     "generate-db": "node scripts/generate-static-db.mjs",
     "start": "node server.ts",

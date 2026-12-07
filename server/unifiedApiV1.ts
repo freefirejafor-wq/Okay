@@ -511,10 +511,18 @@ export function mountUnifiedApiV1AndAdmin(
     const hfSpaceUrl = process.env.SPACE_HOST
       ? `https://${String(process.env.SPACE_HOST).trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
       : '';
+    const vercelHost = String(
+      process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || ''
+    )
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '');
+    const vercelUrl = vercelHost ? `https://${vercelHost}` : '';
     const envOrigin = (
       process.env.APP_URL ||
       process.env.RENDER_EXTERNAL_URL ||
       hfSpaceUrl ||
+      vercelUrl ||
       ''
     )
       .trim()

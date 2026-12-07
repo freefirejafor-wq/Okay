@@ -5172,7 +5172,7 @@ async function fetchMovieBoxDetail(rawPath: string): Promise<MovieDetailData> {
   };
 }
 
-async function startServer() {
+async function startServer(serverless = false): Promise<express.Express> {
   const app = express();
   app.disable('x-powered-by');
   const PORT = Number(process.env.PORT) || 3000;
@@ -5237,7 +5237,9 @@ async function startServer() {
             origin.includes('.run.app') ||
             origin.includes('.onrender.com') ||
             origin.includes('.hf.space') ||
-            origin.includes('huggingface.co'))
+            origin.includes('huggingface.co') ||
+            origin.includes('.trycloudflare.com') ||
+            origin.includes('.vercel.app'))
         ) {
           res.setHeader('Access-Control-Allow-Origin', origin);
         }
@@ -5396,6 +5398,8 @@ async function startServer() {
         !referer.includes('.onrender.com') &&
         !referer.includes('.hf.space') &&
         !referer.includes('huggingface.co') &&
+        !referer.includes('.trycloudflare.com') &&
+        !referer.includes('.vercel.app') &&
         !referer.includes('aistudio.google.com')
       ) {
         res.status(403).send('Hotlinking prohibited by CinePulse Security Shield');
@@ -7256,7 +7260,7 @@ async function startServer() {
     updatedAt: number;
   }
 
-  const userDataDir = path.join(__dirname, 'data');
+  const userDataDir = process.env.VERCEL ? '/tmp/cinepulse-users' : path.join(__dirname, 'data');
   const userStorePath = path.join(userDataDir, 'cinepulse-users.json');
   const usersById = new Map<string, StoredUserProfile>();
   const userIdByName = new Map<string, string>();
@@ -7689,6 +7693,10 @@ async function startServer() {
     `);
   });
 
+  if (serverless || process.env.VERCEL) {
+    return app;
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const vitePkg = 'vite';
     const { createServer: createViteServer } = await import(vitePkg);
@@ -7776,7 +7784,23 @@ async function startServer() {
       }, 8 * 60 * 1000).unref();
     }
   });
+
+  return app;
 }
 
-startServer();
+let cachedServerlessAppPromise: Promise<express.Express> | null = null;
+
+export function getServerlessApp(): Promise<express.Express> {
+  if (!cachedServerlessAppPromise) {
+    cachedServerlessAppPromise = startServer(true).catch((err) => {
+      cachedServerlessAppPromise = null;
+      throw err;
+    });
+  }
+  return cachedServerlessAppPromise;
+}
+
+if (!process.env.VERCEL) {
+  void startServer(false);
+}
 

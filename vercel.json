@@ -1,0 +1,22 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/index.mjs": {
+      "maxDuration": 60,
+      "memory": 1024
+    }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.mjs" },
+    { "source": "/_s/(.*)", "destination": "/api/index.mjs" },
+    { "source": "/admin", "destination": "/api/index.mjs" },
+    { "source": "/admin/(.*)", "destination": "/api/index.mjs" },
+    { "source": "/tester", "destination": "/api/index.mjs" },
+    { "source": "/trial", "destination": "/api/index.mjs" },
+    { "source": "/ping", "destination": "/api/index.mjs" },
+    { "source": "/db-shards/(.*)", "destination": "/api/index.mjs" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}
