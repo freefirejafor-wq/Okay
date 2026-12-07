@@ -1565,7 +1565,7 @@ export function mountUnifiedApiV1AndAdmin(
   // UNIFIED /api/v1/* GATEWAY (Website + Android APK · API Key Protected)
   // =========================================================================
 
-  app.use('/api/v1', (req: Request, res: Response, next: NextFunction) => {
+  app.use('/api/v1', async (req: Request, res: Response, next: NextFunction) => {
     // Universal CORS (*) for all external Website, WebView, and Mobile clients using API keys
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
@@ -1591,9 +1591,17 @@ export function mountUnifiedApiV1AndAdmin(
       return;
     }
 
+    // Keep multi-instance Vercel serverless instances in sync with Upstash Redis (at most once per 15s)
+    await keyStore.refreshFromCloudIfStale(false, 15_000);
+
     const originHost = extractOriginHost(req);
     const appPackage = String(req.headers['x-app-package'] || '').trim();
-    const check = keyStore.validateRequestKey(rawKey, originHost, appPackage);
+    let check = keyStore.validateRequestKey(rawKey, originHost, appPackage);
+    // If key was just created/renewed/reactivated via Telegram on another serverless instance, force one fresh Redis read
+    if (!check.ok && rawKey && check.status === 403) {
+      await keyStore.refreshFromCloudIfStale(true, 0);
+      check = keyStore.validateRequestKey(rawKey, originHost, appPackage);
+    }
     if (!check.ok) {
       res.status(check.status || 403).json({
         ok: false,

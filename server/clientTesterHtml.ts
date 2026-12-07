@@ -428,13 +428,33 @@ export function renderClientTesterHtml(): string {
     const info = document.createElement('span');
     if (ok && data && data.clientPlan) {
       const cp = data.clientPlan;
-      const exp = cp.expiresAt ? new Date(cp.expiresAt).toISOString().slice(0, 10) : 'Lifetime';
+      let expText = 'Lifetime';
+      if (cp.expiresAt) {
+        const expMs = new Date(cp.expiresAt).getTime();
+        const remMs = expMs - Date.now();
+        if (remMs <= 0) {
+          expText = 'Expired';
+        } else if (remMs < 3600000) {
+          expText = Math.max(1, Math.ceil(remMs / 60000)) + 'm left';
+        } else if (remMs < 86400000) {
+          const hrs = Math.floor(remMs / 3600000);
+          const mins = Math.floor((remMs % 3600000) / 60000);
+          expText = hrs + 'h ' + mins + 'm left';
+        } else {
+          const days = Math.floor(remMs / 86400000);
+          const hrs = Math.floor((remMs % 86400000) / 3600000);
+          expText = days + 'd ' + hrs + 'h left (' + new Date(expMs).toISOString().slice(0, 10) + ')';
+        }
+      }
+      const dailyNum = Number(cp.dailyLimit || 0);
+      const dailyText = dailyNum === 0
+        ? 'Unlimited'
+        : dailyNum.toLocaleString() + (quotaLeft !== null && quotaLeft !== 'unlimited' ? ' (Left: ' + quotaLeft + ')' : '');
       info.textContent =
         'Client: ' + cp.label +
         ' · Plan: ' + cp.plan +
-        ' · Expires: ' + exp +
-        ' · Daily Limit: ' + Number(cp.dailyLimit || 0).toLocaleString() +
-        (quotaLeft !== null ? ' (Remaining: ' + quotaLeft + ')' : '');
+        ' · Expires: ' + expText +
+        ' · Daily Limit: ' + dailyText;
     } else {
       info.textContent = (data && data.error) || 'Could not verify API key.';
     }

@@ -95,6 +95,8 @@ export class ZeroBloatApiKeyStore {
   private adminCredential: AdminCredential | null = null;
   private dirty = false;
   private loaded = false;
+  private lastCloudSyncAt = 0;
+  private cloudRefreshPromise: Promise<void> | null = null;
 
   // Ephemeral in-memory rate-limit counters (never written to DB -> 0 DB pressure!)
   private minuteBuckets = new Map<string, { window: number; count: number }>();
@@ -149,6 +151,7 @@ export class ZeroBloatApiKeyStore {
           const json = (await res.json()) as { result?: string | null };
           if (typeof json.result === 'string' && json.result.startsWith('{')) {
             this.hydrate(JSON.parse(json.result) as PersistedRegistry);
+            this.lastCloudSyncAt = Date.now();
             return;
           }
         }
@@ -167,6 +170,36 @@ export class ZeroBloatApiKeyStore {
     } catch (err) {
       console.warn('Local API key file init warning:', (err as Error)?.message);
     }
+  }
+
+  async refreshFromCloudIfStale(force = false, maxAgeMs = 15_000): Promise<void> {
+    const upstash = this.getUpstashConfig();
+    if (!upstash) return;
+    const now = Date.now();
+    if (!force && now - this.lastCloudSyncAt < maxAgeMs) return;
+    if (this.cloudRefreshPromise) return this.cloudRefreshPromise;
+
+    this.cloudRefreshPromise = (async () => {
+      try {
+        const res = await fetch(`${upstash.url}/get/${encodeURIComponent(UPSTASH_KEY)}`, {
+          headers: { Authorization: `Bearer ${upstash.token}` },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (res.ok) {
+          const json = (await res.json()) as { result?: string | null };
+          if (typeof json.result === 'string' && json.result.startsWith('{')) {
+            this.hydrate(JSON.parse(json.result) as PersistedRegistry);
+          }
+          this.lastCloudSyncAt = Date.now();
+        }
+      } catch {
+        // Keep current in-memory registry if Redis temporarily times out
+      } finally {
+        this.cloudRefreshPromise = null;
+      }
+    })();
+
+    return this.cloudRefreshPromise;
   }
 
   private hydrate(reg: PersistedRegistry): void {
@@ -192,6 +225,7 @@ export class ZeroBloatApiKeyStore {
 
   async persistNow(): Promise<void> {
     this.dirty = false;
+    this.lastCloudSyncAt = Date.now();
     const payload = JSON.stringify(this.buildSnapshot());
     const upstash = this.getUpstashConfig();
 

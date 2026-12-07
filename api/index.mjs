@@ -887,6 +887,8 @@ var ZeroBloatApiKeyStore = class {
     this.adminCredential = null;
     this.dirty = false;
     this.loaded = false;
+    this.lastCloudSyncAt = 0;
+    this.cloudRefreshPromise = null;
     // Ephemeral in-memory rate-limit counters (never written to DB -> 0 DB pressure!)
     this.minuteBuckets = /* @__PURE__ */ new Map();
     this.dailyBuckets = /* @__PURE__ */ new Map();
@@ -931,6 +933,7 @@ var ZeroBloatApiKeyStore = class {
           const json = await res.json();
           if (typeof json.result === "string" && json.result.startsWith("{")) {
             this.hydrate(JSON.parse(json.result));
+            this.lastCloudSyncAt = Date.now();
             return;
           }
         }
@@ -948,6 +951,32 @@ var ZeroBloatApiKeyStore = class {
     } catch (err) {
       console.warn("Local API key file init warning:", err?.message);
     }
+  }
+  async refreshFromCloudIfStale(force = false, maxAgeMs = 15e3) {
+    const upstash = this.getUpstashConfig();
+    if (!upstash) return;
+    const now = Date.now();
+    if (!force && now - this.lastCloudSyncAt < maxAgeMs) return;
+    if (this.cloudRefreshPromise) return this.cloudRefreshPromise;
+    this.cloudRefreshPromise = (async () => {
+      try {
+        const res = await fetch(`${upstash.url}/get/${encodeURIComponent(UPSTASH_KEY)}`, {
+          headers: { Authorization: `Bearer ${upstash.token}` },
+          signal: AbortSignal.timeout(3500)
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (typeof json.result === "string" && json.result.startsWith("{")) {
+            this.hydrate(JSON.parse(json.result));
+          }
+          this.lastCloudSyncAt = Date.now();
+        }
+      } catch {
+      } finally {
+        this.cloudRefreshPromise = null;
+      }
+    })();
+    return this.cloudRefreshPromise;
   }
   hydrate(reg) {
     this.keys.clear();
@@ -970,6 +999,7 @@ var ZeroBloatApiKeyStore = class {
   }
   async persistNow() {
     this.dirty = false;
+    this.lastCloudSyncAt = Date.now();
     const payload = JSON.stringify(this.buildSnapshot());
     const upstash = this.getUpstashConfig();
     if (upstash) {
@@ -2277,13 +2307,33 @@ function renderClientTesterHtml() {
     const info = document.createElement('span');
     if (ok && data && data.clientPlan) {
       const cp = data.clientPlan;
-      const exp = cp.expiresAt ? new Date(cp.expiresAt).toISOString().slice(0, 10) : 'Lifetime';
+      let expText = 'Lifetime';
+      if (cp.expiresAt) {
+        const expMs = new Date(cp.expiresAt).getTime();
+        const remMs = expMs - Date.now();
+        if (remMs <= 0) {
+          expText = 'Expired';
+        } else if (remMs < 3600000) {
+          expText = Math.max(1, Math.ceil(remMs / 60000)) + 'm left';
+        } else if (remMs < 86400000) {
+          const hrs = Math.floor(remMs / 3600000);
+          const mins = Math.floor((remMs % 3600000) / 60000);
+          expText = hrs + 'h ' + mins + 'm left';
+        } else {
+          const days = Math.floor(remMs / 86400000);
+          const hrs = Math.floor((remMs % 86400000) / 3600000);
+          expText = days + 'd ' + hrs + 'h left (' + new Date(expMs).toISOString().slice(0, 10) + ')';
+        }
+      }
+      const dailyNum = Number(cp.dailyLimit || 0);
+      const dailyText = dailyNum === 0
+        ? 'Unlimited'
+        : dailyNum.toLocaleString() + (quotaLeft !== null && quotaLeft !== 'unlimited' ? ' (Left: ' + quotaLeft + ')' : '');
       info.textContent =
         'Client: ' + cp.label +
         ' \xB7 Plan: ' + cp.plan +
-        ' \xB7 Expires: ' + exp +
-        ' \xB7 Daily Limit: ' + Number(cp.dailyLimit || 0).toLocaleString() +
-        (quotaLeft !== null ? ' (Remaining: ' + quotaLeft + ')' : '');
+        ' \xB7 Expires: ' + expText +
+        ' \xB7 Daily Limit: ' + dailyText;
     } else {
       info.textContent = (data && data.error) || 'Could not verify API key.';
     }
@@ -3795,7 +3845,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
       status: bridge.getTelegramBotStatus ? bridge.getTelegramBotStatus() : null
     });
   });
-  app.use("/api/v1", (req, res, next) => {
+  app.use("/api/v1", async (req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS");
     res.setHeader(
@@ -3816,9 +3866,14 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
       next();
       return;
     }
+    await keyStore.refreshFromCloudIfStale(false, 15e3);
     const originHost = extractOriginHost(req);
     const appPackage = String(req.headers["x-app-package"] || "").trim();
-    const check = keyStore.validateRequestKey(rawKey, originHost, appPackage);
+    let check = keyStore.validateRequestKey(rawKey, originHost, appPackage);
+    if (!check.ok && rawKey && check.status === 403) {
+      await keyStore.refreshFromCloudIfStale(true, 0);
+      check = keyStore.validateRequestKey(rawKey, originHost, appPackage);
+    }
     if (!check.ok) {
       res.status(check.status || 403).json({
         ok: false,
@@ -6774,6 +6829,7 @@ const data = await res.json();
     await answerCallback(cq.id);
   }
   async function handleUpdate(update) {
+    await keyStore.refreshFromCloudIfStale(true, 2e3);
     if (update?.callback_query) {
       await handleCallbackQuery(update.callback_query);
       return;

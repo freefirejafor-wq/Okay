@@ -1555,6 +1555,9 @@ export function attachTelegramAdminBot(
   // ---- Message / Slash Command Handler ----
 
   async function handleUpdate(update: TelegramUpdate): Promise<void> {
+    // Always sync latest API keys from Upstash Redis before handling Telegram admin commands on serverless
+    await keyStore.refreshFromCloudIfStale(true, 2000);
+
     if (update?.callback_query) {
       await handleCallbackQuery(update.callback_query);
       return;
