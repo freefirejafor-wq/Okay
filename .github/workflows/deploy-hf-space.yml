@@ -1,0 +1,60 @@
+name: Sync to Hugging Face Space
+
+on:
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - 'android/**'
+      - 'cloudflare-worker/**'
+      - '.github/workflows/build-android-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy-hf:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Upload project to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE_REPO: ${{ secrets.HF_SPACE_REPO }}
+        run: |
+          if [ -z "$HF_TOKEN" ] || [ -z "$HF_SPACE_REPO" ]; then
+            echo "Skipping HF Space deploy: set HF_TOKEN and HF_SPACE_REPO in GitHub Repository Secrets to enable auto-deploy."
+            exit 0
+          fi
+          pip install --quiet --upgrade huggingface_hub
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.upload_folder(
+              folder_path=".",
+              repo_id=os.environ["HF_SPACE_REPO"],
+              repo_type="space",
+              commit_message="Sync from GitHub main",
+              ignore_patterns=[
+                  ".git/**",
+                  ".github/**",
+                  ".gradle/**",
+                  ".kotlin/**",
+                  "android/**",
+                  "app/**",
+                  "gradle/**",
+                  "cloudflare-worker/**",
+                  "node_modules/**",
+                  "dist/**",
+                  "*.apk",
+                  "*.aab",
+                  ".env",
+                  ".env.*",
+                  "build.gradle.kts",
+                  "settings.gradle.kts",
+                  "gradle.properties",
+              ],
+          )
+          print(f"Successfully synced to https://huggingface.co/spaces/{os.environ['HF_SPACE_REPO']}")
+          PY

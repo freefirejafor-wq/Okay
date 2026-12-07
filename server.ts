@@ -5187,7 +5187,14 @@ async function startServer() {
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    if (process.env.SPACE_HOST || process.env.SPACE_ID) {
+      res.setHeader(
+        'Content-Security-Policy',
+        "frame-ancestors 'self' https://huggingface.co https://*.hf.space"
+      );
+    } else {
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    }
 
     const isUnifiedV1Route = req.path === '/api/v1' || req.path.startsWith('/api/v1/');
     const isAdminApiRoute = req.path.startsWith('/api/admin/');
@@ -5228,7 +5235,9 @@ async function startServer() {
             origin.includes('localhost') ||
             origin.includes('127.0.0.1') ||
             origin.includes('.run.app') ||
-            origin.includes('.onrender.com'))
+            origin.includes('.onrender.com') ||
+            origin.includes('.hf.space') ||
+            origin.includes('huggingface.co'))
         ) {
           res.setHeader('Access-Control-Allow-Origin', origin);
         }
@@ -5385,6 +5394,8 @@ async function startServer() {
         !referer.includes('127.0.0.1') &&
         !referer.includes('.run.app') &&
         !referer.includes('.onrender.com') &&
+        !referer.includes('.hf.space') &&
+        !referer.includes('huggingface.co') &&
         !referer.includes('aistudio.google.com')
       ) {
         res.status(403).send('Hotlinking prohibited by CinePulse Security Shield');
@@ -7746,10 +7757,14 @@ async function startServer() {
     }, 60_000).unref();
 
     // Automatic Keep-Alive Self-Ping (every 8 minutes when external URL is configured)
+    const hfSpaceUrl = process.env.SPACE_HOST
+      ? `https://${String(process.env.SPACE_HOST).trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
+      : '';
     const externalUrl = (
       process.env.KEEP_ALIVE_URL ||
-      process.env.RENDER_EXTERNAL_URL ||
       process.env.APP_URL ||
+      process.env.RENDER_EXTERNAL_URL ||
+      hfSpaceUrl ||
       ''
     ).replace(/\/+$/, '');
     if (externalUrl && externalUrl.startsWith('http')) {

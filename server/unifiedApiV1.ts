@@ -508,7 +508,17 @@ export function mountUnifiedApiV1AndAdmin(
     if (reqHost && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqHost)) {
       return `${reqProto}://${reqHost}`.replace(/\/+$/, '');
     }
-    const envOrigin = (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const hfSpaceUrl = process.env.SPACE_HOST
+      ? `https://${String(process.env.SPACE_HOST).trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
+      : '';
+    const envOrigin = (
+      process.env.APP_URL ||
+      process.env.RENDER_EXTERNAL_URL ||
+      hfSpaceUrl ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
     if (envOrigin.startsWith('https://')) return envOrigin;
     return reqHost ? `${reqProto}://${reqHost}`.replace(/\/+$/, '') : '';
   }

@@ -118,8 +118,11 @@ export function attachTelegramAdminBot(
       : crypto.createHash('sha256').update(rawWebhookSecret).digest('base64url')
     : '';
 
+  const hfSpaceUrl = process.env.SPACE_HOST
+    ? `https://${stripWrappingQuotes(process.env.SPACE_HOST).replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
+    : '';
   const externalUrl = stripWrappingQuotes(
-    process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || ''
+    process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || hfSpaceUrl || ''
   ).replace(/\/+$/, '');
 
   const status: TelegramBotStatus = {
