@@ -2147,7 +2147,7 @@ function renderClientTesterHtml() {
         ? data.detail.episodes[0].sources
         : Array.isArray(data && data.items)
           ? data.items
-              .filter((it) => it && typeof it.videoUrl === 'string' && /^https?:///i.test(it.videoUrl))
+              .filter((it) => it && typeof it.videoUrl === 'string' && /^https?:\\/\\//i.test(it.videoUrl))
               .map((it) => ({
                 url: it.videoUrl,
                 name: it.title || 'Reel',
