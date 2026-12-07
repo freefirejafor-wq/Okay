@@ -1849,6 +1849,16 @@ export function attachTelegramAdminBot(
         return;
       }
     }
+    if (process.env.VERCEL) {
+      // On serverless (Vercel), await handleUpdate before sending response so the runtime does not freeze mid-reply!
+      try {
+        await handleUpdate(req.body as TelegramUpdate);
+      } catch (err) {
+        console.warn('[TelegramBot] handleUpdate error:', (err as Error)?.message || err);
+      }
+      res.json({ ok: true });
+      return;
+    }
     res.json({ ok: true });
     void handleUpdate(req.body as TelegramUpdate).catch((err) => {
       console.warn('[TelegramBot] handleUpdate error:', (err as Error)?.message || err);

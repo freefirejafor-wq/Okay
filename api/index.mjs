@@ -7049,6 +7049,15 @@ ${v.text}` : "\u274C Key not found.",
         return;
       }
     }
+    if (process.env.VERCEL) {
+      try {
+        await handleUpdate(req.body);
+      } catch (err) {
+        console.warn("[TelegramBot] handleUpdate error:", err?.message || err);
+      }
+      res.json({ ok: true });
+      return;
+    }
     res.json({ ok: true });
     void handleUpdate(req.body).catch((err) => {
       console.warn("[TelegramBot] handleUpdate error:", err?.message || err);
@@ -13353,6 +13362,13 @@ async function startServer(serverless = false) {
     `);
   });
   if (serverless || process.env.VERCEL) {
+    if (process.env.VERCEL_ENV === "production" && telegramBotRef) {
+      await Promise.race([
+        telegramBotRef.syncWebhook().catch(() => {
+        }),
+        new Promise((r) => setTimeout(r, 3e3))
+      ]);
+    }
     return app;
   }
   if (process.env.NODE_ENV !== "production") {

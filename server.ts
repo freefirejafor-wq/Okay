@@ -7704,6 +7704,13 @@ async function startServer(serverless = false): Promise<express.Express> {
   });
 
   if (serverless || process.env.VERCEL) {
+    // Sync Telegram webhook once on production cold start so Telegram's URL & secret always match Vercel's env!
+    if (process.env.VERCEL_ENV === 'production' && telegramBotRef) {
+      await Promise.race([
+        telegramBotRef.syncWebhook().catch(() => {}),
+        new Promise((r) => setTimeout(r, 3000)),
+      ]);
+    }
     return app;
   }
 
