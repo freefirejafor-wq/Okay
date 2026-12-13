@@ -2361,9 +2361,12 @@ function renderClientTesterHtml() {
         headers: { 'x-api-key': key },
       });
       const catData = await catRes.json();
-      const firstMovie = Array.isArray(catData && catData.items)
-        ? catData.items.find((it) => it && it.path && String(it.path).startsWith('/movie/')) || catData.items[0]
-        : null;
+      const catItems = (catData && catData.movielinkbd && Array.isArray(catData.movielinkbd.items))
+        ? catData.movielinkbd.items
+        : Array.isArray(catData && catData.items)
+          ? catData.items
+          : [];
+      const firstMovie = catItems.find((it) => it && it.path && String(it.path).startsWith('/movie/')) || catItems[0] || null;
       if (firstMovie && firstMovie.path) {
         await executeRequest('/api/v1/stream?path=' + encodeURIComponent(firstMovie.path));
       } else {
