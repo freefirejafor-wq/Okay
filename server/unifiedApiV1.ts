@@ -626,11 +626,6 @@ export function mountUnifiedApiV1AndAdmin(
       return `${absUrl}${sep}api_key=${encodeURIComponent(rawApiKey)}`;
     };
 
-    const isV1ServerStreamProxyEnabled = (): boolean => {
-      const raw = String(process.env.ENABLE_V1_STREAM_PROXY ?? '').trim().toLowerCase();
-      return !(raw === 'false' || raw === '0' || raw === 'off' || raw === 'no');
-    };
-
     const buildProxyFromDirect = (directHttpUrl: string): string | undefined => {
       if (!/^https?:\/\//i.test(directHttpUrl)) return undefined;
       if (isMlbdHtmlDownloadPageUrl(directHttpUrl)) return undefined;
@@ -640,8 +635,6 @@ export function mountUnifiedApiV1AndAdmin(
         const cfUrl = buildCloudflareEdgeUrl(directHttpUrl, { kind: 'stream' });
         if (cfUrl) return cfUrl;
       }
-      // Respect ENABLE_V1_STREAM_PROXY=false so non-CF streams (e.g. MovieBox hakunaymatata.com) NEVER burn Vercel Fluid Active CPU!
-      if (!isV1ServerStreamProxyEnabled()) return undefined;
       if (!apiOrigin || !bridge.encodeGatewayUrl) return undefined;
       const endpoint = isHls ? '/api/mb-stream' : '/api/mb-stream.mp4';
       const tok = bridge.encodeGatewayUrl(directHttpUrl);
@@ -695,10 +688,10 @@ export function mountUnifiedApiV1AndAdmin(
     }
 
     if (decodedDirect && /^https?:\/\//i.test(decodedDirect)) {
-      const cleanProxy = buildProxyFromDirect(decodedDirect);
+      const cleanProxy = buildProxyFromDirect(decodedDirect) || absoluteProxy;
       return {
         url: decodedDirect,
-        ...(cleanProxy ? { proxyUrl: cleanProxy } : {}),
+        proxyUrl: cleanProxy,
         isDirectMedia: true,
       };
     }
@@ -2954,8 +2947,7 @@ export function mountUnifiedApiV1AndAdmin(
     const titleQuery = String(req.query.title || req.query.q || '').trim().slice(0, 120);
     let title = titleQuery || detailPath;
     const lang = String(req.query.lang || 'Original Audio').trim();
-    // Ad-Free Sandboxed Iframe Embeds enabled by default for Static Websites (pass ?includeEmbeds=0 to omit)
-    const includeEmbeds = String(req.query.includeEmbeds ?? '1').trim() !== '0';
+    const includeEmbeds = String(req.query.includeEmbeds || '0') === '1';
     const apiOrigin = getPublicApiOrigin(req);
     const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
 
@@ -3201,7 +3193,7 @@ export function mountUnifiedApiV1AndAdmin(
       res.json({
         ok: true,
         source: 'moviebox',
-        mode: adFreeEmbeds.length > 0 ? 'direct-apk-with-adfree-web-embeds' : 'direct-with-cors-206-proxy',
+        mode: 'direct-with-cors-206-proxy',
         resolvedTitle: title,
         subjectId,
         detailPath,
@@ -3209,7 +3201,7 @@ export function mountUnifiedApiV1AndAdmin(
         season: resolvedSe,
         episode: resolvedEp,
         imdbId,
-        tmdbId,
+        ...(tmdbId ? { tmdbId } : {}),
         playbackHeaders: defaultPlaybackHeaders,
         proxyHeaders: {},
         muteIntroSeconds: 0,

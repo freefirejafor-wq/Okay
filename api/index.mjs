@@ -2014,15 +2014,6 @@ function renderClientTesterHtml() {
     </div>
     <div class="video-box">
       <video id="previewVideo" controls playsinline preload="metadata"></video>
-      <iframe
-        id="previewIframe"
-        class="hidden"
-        sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
-        referrerpolicy="no-referrer"
-        allowfullscreen
-        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-        style="width:100%;height:360px;border:0;display:block;background:#000;"
-      ></iframe>
     </div>
     <div class="hint" id="playerHint"></div>
   </div>
@@ -2177,7 +2168,6 @@ function renderClientTesterHtml() {
   function renderPlayerIfAvailable(data) {
     const card = $('playerCard');
     const video = $('previewVideo');
-    const iframe = $('previewIframe');
     const qBox = $('qualityBtns');
     qBox.textContent = '';
 
@@ -2196,28 +2186,17 @@ function renderClientTesterHtml() {
               }))
           : [];
 
-    const embeds = Array.isArray(data && data.embeds)
-      ? data.embeds.filter((e) => e && typeof e.url === 'string' && /^https?:\\/\\//i.test(e.url))
-      : [];
-    const browserPlayableVideo = rawSources.filter((s) => s && s.type !== 'embed' && s.type !== 'iframe' && (s.proxyUrl || (s.url && !s.url.includes('hakunaymatata.com'))));
-    const apkDirectVideo = rawSources.filter((s) => s && s.type !== 'embed' && s.type !== 'iframe' && s.url);
-
-    if (browserPlayableVideo.length === 0 && embeds.length === 0) {
+    const playable = rawSources.filter((s) => s && s.type !== 'embed' && s.type !== 'iframe' && (s.proxyUrl || s.url));
+    if (playable.length === 0) {
       card.classList.add('hidden');
       video.removeAttribute('src');
-      iframe.classList.add('hidden');
-      iframe.removeAttribute('src');
       return;
     }
 
     card.classList.remove('hidden');
-
-    const loadVideoSource = (srcObj) => {
+    const loadSource = (srcObj) => {
       const target = srcObj.proxyUrl || srcObj.url || '';
       if (!/^https?:\\/\\//i.test(target)) return;
-      iframe.classList.add('hidden');
-      iframe.removeAttribute('src');
-      video.classList.remove('hidden');
       const muteSec = Number(
         srcObj.muteIntroSeconds ||
         data.muteIntroSeconds ||
@@ -2242,50 +2221,21 @@ function renderClientTesterHtml() {
       video.play().catch(() => {});
       const isEdge = target.includes('workers.dev');
       $('playerHint').textContent =
-        'Playing MP4: ' + (srcObj.qualityLabel || srcObj.name || 'Direct Stream') +
+        'Playing: ' + (srcObj.qualityLabel || srcObj.name || 'Direct Stream') +
         (isEdge ? ' \xB7 Cloudflare Edge (0 Server Load)' : ' \xB7 Direct/Proxy Ready') +
         (muteSec > 0 ? ' \xB7 Auto-Mute Intro: 0-' + muteSec + 's' : '') +
-        ' \xB7 APK Direct CDN URL: ' + (srcObj.url || '').slice(0, 80);
+        ' \xB7 APK Direct CDN URL: ' + (srcObj.url || '').slice(0, 85);
     };
 
-    const loadEmbedSource = (embObj) => {
-      video.pause();
-      video.removeAttribute('src');
-      video.classList.add('hidden');
-      if (embObj.sandbox) {
-        iframe.setAttribute('sandbox', embObj.sandbox);
-      } else {
-        iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-presentation');
-      }
-      iframe.classList.remove('hidden');
-      iframe.src = embObj.url;
-      $('playerHint').textContent =
-        'Playing Ad-Free Sandboxed Embed: ' + (embObj.name || 'HD Embed') +
-        ' \xB7 Popup/Redirect Ads Blocked (0 Vercel Load)' +
-        (apkDirectVideo[0] ? ' \xB7 APK Direct MP4 also ready in sources[]' : '');
-    };
-
-    browserPlayableVideo.slice(0, 4).forEach((srcObj, idx) => {
+    playable.slice(0, 5).forEach((srcObj, idx) => {
       const btn = document.createElement('button');
-      btn.className = idx === 0 && embeds.length === 0 ? '' : 'sec';
-      btn.textContent = (srcObj.quality ? srcObj.quality + 'p' : srcObj.qualityLabel || 'HD') + ' MP4';
-      btn.addEventListener('click', () => loadVideoSource(srcObj));
+      btn.className = idx === 0 ? '' : 'sec';
+      btn.textContent = (srcObj.quality ? srcObj.quality + 'p' : srcObj.qualityLabel || 'HD') + (idx === 0 ? ' (Play)' : '');
+      btn.addEventListener('click', () => loadSource(srcObj));
       qBox.appendChild(btn);
     });
 
-    embeds.slice(0, 3).forEach((embObj, idx) => {
-      const btn = document.createElement('button');
-      btn.className = browserPlayableVideo.length === 0 && idx === 0 ? '' : 'blue';
-      btn.textContent = (embObj.name || ('Embed ' + (idx + 1))).replace(/\\s*\xB7\\s*/g, ' ');
-      btn.addEventListener('click', () => loadEmbedSource(embObj));
-      qBox.appendChild(btn);
-    });
-
-    if (browserPlayableVideo.length > 0) {
-      loadVideoSource(browserPlayableVideo[0]);
-    } else if (embeds.length > 0) {
-      loadEmbedSource(embeds[0]);
-    }
+    loadSource(playable[0]);
     try {
       card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch {}
@@ -3085,10 +3035,6 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
       const sep = absUrl.includes("?") ? "&" : "?";
       return `${absUrl}${sep}api_key=${encodeURIComponent(rawApiKey)}`;
     };
-    const isV1ServerStreamProxyEnabled = () => {
-      const raw = String(process.env.ENABLE_V1_STREAM_PROXY ?? "").trim().toLowerCase();
-      return !(raw === "false" || raw === "0" || raw === "off" || raw === "no");
-    };
     const buildProxyFromDirect = (directHttpUrl) => {
       if (!/^https?:\/\//i.test(directHttpUrl)) return void 0;
       if (isMlbdHtmlDownloadPageUrl(directHttpUrl)) return void 0;
@@ -3097,7 +3043,6 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
         const cfUrl = buildCloudflareEdgeUrl(directHttpUrl, { kind: "stream" });
         if (cfUrl) return cfUrl;
       }
-      if (!isV1ServerStreamProxyEnabled()) return void 0;
       if (!apiOrigin || !bridge.encodeGatewayUrl) return void 0;
       const endpoint = isHls ? "/api/mb-stream" : "/api/mb-stream.mp4";
       const tok = bridge.encodeGatewayUrl(directHttpUrl);
@@ -3143,10 +3088,10 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
       };
     }
     if (decodedDirect && /^https?:\/\//i.test(decodedDirect)) {
-      const cleanProxy = buildProxyFromDirect(decodedDirect);
+      const cleanProxy = buildProxyFromDirect(decodedDirect) || absoluteProxy;
       return {
         url: decodedDirect,
-        ...cleanProxy ? { proxyUrl: cleanProxy } : {},
+        proxyUrl: cleanProxy,
         isDirectMedia: true
       };
     }
@@ -4984,7 +4929,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
     const titleQuery = String(req.query.title || req.query.q || "").trim().slice(0, 120);
     let title = titleQuery || detailPath;
     const lang = String(req.query.lang || "Original Audio").trim();
-    const includeEmbeds = String(req.query.includeEmbeds ?? "1").trim() !== "0";
+    const includeEmbeds = String(req.query.includeEmbeds || "0") === "1";
     const apiOrigin = getPublicApiOrigin(req);
     const rawApiKey = String(req.headers["x-api-key"] || req.query.api_key || req.query.apiKey || "").trim();
     const serveMlbdDirectStream = async (mlbdPath) => {
@@ -5182,7 +5127,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
       res.json({
         ok: true,
         source: "moviebox",
-        mode: adFreeEmbeds.length > 0 ? "direct-apk-with-adfree-web-embeds" : "direct-with-cors-206-proxy",
+        mode: "direct-with-cors-206-proxy",
         resolvedTitle: title,
         subjectId,
         detailPath,
@@ -5190,7 +5135,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
         season: resolvedSe,
         episode: resolvedEp,
         imdbId,
-        tmdbId,
+        ...tmdbId ? { tmdbId } : {},
         playbackHeaders: defaultPlaybackHeaders,
         proxyHeaders: {},
         muteIntroSeconds: 0,
@@ -12218,12 +12163,10 @@ async function startServer(serverless = false) {
         return;
       }
     }
-    const rawV1ProxyFlag = String(process.env.ENABLE_V1_STREAM_PROXY ?? "").trim().toLowerCase();
-    const serverStreamProxyDisabled = rawV1ProxyFlag === "false" || rawV1ProxyFlag === "0" || rawV1ProxyFlag === "off" || rawV1ProxyFlag === "no";
-    if ((isDownload || serverStreamProxyDisabled) && !/\.m3u8(\?|$)/i.test(targetUrl)) {
+    if (isDownload && !/\.m3u8(\?|$)/i.test(targetUrl)) {
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("Referrer-Policy", "no-referrer");
-      res.setHeader("X-CinePulse-Edge", isDownload ? "REDIRECT-DIRECT-DOWNLOAD" : "REDIRECT-DIRECT-OFFLOAD");
+      res.setHeader("X-CinePulse-Edge", "REDIRECT-DIRECT-DOWNLOAD");
       res.redirect(302, targetUrl);
       return;
     }
