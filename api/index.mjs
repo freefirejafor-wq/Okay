@@ -2014,6 +2014,15 @@ function renderClientTesterHtml() {
     </div>
     <div class="video-box">
       <video id="previewVideo" controls playsinline preload="metadata"></video>
+      <iframe
+        id="previewIframe"
+        class="hidden"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
+        referrerpolicy="no-referrer"
+        allowfullscreen
+        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+        style="width:100%;height:360px;border:0;display:block;background:#000;"
+      ></iframe>
     </div>
     <div class="hint" id="playerHint"></div>
   </div>
@@ -2168,6 +2177,7 @@ function renderClientTesterHtml() {
   function renderPlayerIfAvailable(data) {
     const card = $('playerCard');
     const video = $('previewVideo');
+    const iframe = $('previewIframe');
     const qBox = $('qualityBtns');
     qBox.textContent = '';
 
@@ -2186,17 +2196,28 @@ function renderClientTesterHtml() {
               }))
           : [];
 
-    const playable = rawSources.filter((s) => s && s.type !== 'embed' && (s.proxyUrl || s.url));
-    if (playable.length === 0) {
+    const embeds = Array.isArray(data && data.embeds)
+      ? data.embeds.filter((e) => e && typeof e.url === 'string' && /^https?:\\/\\//i.test(e.url))
+      : [];
+    const browserPlayableVideo = rawSources.filter((s) => s && s.type !== 'embed' && s.type !== 'iframe' && (s.proxyUrl || (s.url && !s.url.includes('hakunaymatata.com'))));
+    const apkDirectVideo = rawSources.filter((s) => s && s.type !== 'embed' && s.type !== 'iframe' && s.url);
+
+    if (browserPlayableVideo.length === 0 && embeds.length === 0) {
       card.classList.add('hidden');
       video.removeAttribute('src');
+      iframe.classList.add('hidden');
+      iframe.removeAttribute('src');
       return;
     }
 
     card.classList.remove('hidden');
-    const loadSource = (srcObj) => {
+
+    const loadVideoSource = (srcObj) => {
       const target = srcObj.proxyUrl || srcObj.url || '';
       if (!/^https?:\\/\\//i.test(target)) return;
+      iframe.classList.add('hidden');
+      iframe.removeAttribute('src');
+      video.classList.remove('hidden');
       const muteSec = Number(
         srcObj.muteIntroSeconds ||
         data.muteIntroSeconds ||
@@ -2221,21 +2242,50 @@ function renderClientTesterHtml() {
       video.play().catch(() => {});
       const isEdge = target.includes('workers.dev');
       $('playerHint').textContent =
-        'Playing: ' + (srcObj.qualityLabel || srcObj.name || 'Direct Stream') +
+        'Playing MP4: ' + (srcObj.qualityLabel || srcObj.name || 'Direct Stream') +
         (isEdge ? ' \xB7 Cloudflare Edge (0 Server Load)' : ' \xB7 Direct/Proxy Ready') +
         (muteSec > 0 ? ' \xB7 Auto-Mute Intro: 0-' + muteSec + 's' : '') +
-        ' \xB7 APK Direct CDN URL: ' + (srcObj.url || '').slice(0, 85);
+        ' \xB7 APK Direct CDN URL: ' + (srcObj.url || '').slice(0, 80);
     };
 
-    playable.slice(0, 5).forEach((srcObj, idx) => {
+    const loadEmbedSource = (embObj) => {
+      video.pause();
+      video.removeAttribute('src');
+      video.classList.add('hidden');
+      if (embObj.sandbox) {
+        iframe.setAttribute('sandbox', embObj.sandbox);
+      } else {
+        iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-presentation');
+      }
+      iframe.classList.remove('hidden');
+      iframe.src = embObj.url;
+      $('playerHint').textContent =
+        'Playing Ad-Free Sandboxed Embed: ' + (embObj.name || 'HD Embed') +
+        ' \xB7 Popup/Redirect Ads Blocked (0 Vercel Load)' +
+        (apkDirectVideo[0] ? ' \xB7 APK Direct MP4 also ready in sources[]' : '');
+    };
+
+    browserPlayableVideo.slice(0, 4).forEach((srcObj, idx) => {
       const btn = document.createElement('button');
-      btn.className = idx === 0 ? '' : 'sec';
-      btn.textContent = (srcObj.quality ? srcObj.quality + 'p' : srcObj.qualityLabel || 'HD') + (idx === 0 ? ' (Play)' : '');
-      btn.addEventListener('click', () => loadSource(srcObj));
+      btn.className = idx === 0 && embeds.length === 0 ? '' : 'sec';
+      btn.textContent = (srcObj.quality ? srcObj.quality + 'p' : srcObj.qualityLabel || 'HD') + ' MP4';
+      btn.addEventListener('click', () => loadVideoSource(srcObj));
       qBox.appendChild(btn);
     });
 
-    loadSource(playable[0]);
+    embeds.slice(0, 3).forEach((embObj, idx) => {
+      const btn = document.createElement('button');
+      btn.className = browserPlayableVideo.length === 0 && idx === 0 ? '' : 'blue';
+      btn.textContent = (embObj.name || ('Embed ' + (idx + 1))).replace(/\\s*\xB7\\s*/g, ' ');
+      btn.addEventListener('click', () => loadEmbedSource(embObj));
+      qBox.appendChild(btn);
+    });
+
+    if (browserPlayableVideo.length > 0) {
+      loadVideoSource(browserPlayableVideo[0]);
+    } else if (embeds.length > 0) {
+      loadEmbedSource(embeds[0]);
+    }
     try {
       card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch {}
@@ -4934,7 +4984,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
     const titleQuery = String(req.query.title || req.query.q || "").trim().slice(0, 120);
     let title = titleQuery || detailPath;
     const lang = String(req.query.lang || "Original Audio").trim();
-    const includeEmbeds = String(req.query.includeEmbeds || "0") === "1";
+    const includeEmbeds = String(req.query.includeEmbeds ?? "1").trim() !== "0";
     const apiOrigin = getPublicApiOrigin(req);
     const rawApiKey = String(req.headers["x-api-key"] || req.query.api_key || req.query.apiKey || "").trim();
     const serveMlbdDirectStream = async (mlbdPath) => {
@@ -5109,23 +5159,30 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
         sourceHint: "moviebox"
       });
       const clientDownloads = mapClientDownloadButtons(playRes.buttons, apiOrigin, rawApiKey);
-      let optionalEmbeds;
+      let adFreeEmbeds = [];
       let imdbId = null;
+      let tmdbId = null;
       if (includeEmbeds) {
+        const isSeriesItem = resolvedSe > 0;
         imdbId = await Promise.race([
-          bridge.resolveImdbId(title, "", resolvedSe > 0),
-          new Promise((r) => setTimeout(() => r(""), 700))
+          bridge.resolveImdbId(title, "", isSeriesItem),
+          new Promise((r) => setTimeout(() => r(""), 1400))
         ]) || null;
-        if (imdbId) {
-          const embedBackups = bridge.buildEmbedBackups(imdbId, resolvedSe, resolvedEp, title, lang);
-          optionalEmbeds = mapClientSources(embedBackups, apiOrigin, rawApiKey, { directOnly: false });
+        if (imdbId && bridge.resolveTmdbId) {
+          tmdbId = await Promise.race([
+            bridge.resolveTmdbId(imdbId, isSeriesItem),
+            new Promise((r) => setTimeout(() => r(""), 1400))
+          ]) || null;
+        }
+        if ((imdbId || tmdbId) && bridge.buildAdFreeEmbeds) {
+          adFreeEmbeds = bridge.buildAdFreeEmbeds(imdbId || "", tmdbId || "", resolvedSe, resolvedEp);
         }
       }
       const defaultPlaybackHeaders = buildStreamPlaybackHeaders("", "moviebox");
       res.json({
         ok: true,
         source: "moviebox",
-        mode: "direct-with-cors-206-proxy",
+        mode: adFreeEmbeds.length > 0 ? "direct-apk-with-adfree-web-embeds" : "direct-with-cors-206-proxy",
         resolvedTitle: title,
         subjectId,
         detailPath,
@@ -5133,6 +5190,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
         season: resolvedSe,
         episode: resolvedEp,
         imdbId,
+        tmdbId,
         playbackHeaders: defaultPlaybackHeaders,
         proxyHeaders: {},
         muteIntroSeconds: 0,
@@ -5142,7 +5200,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
         directHlsCount: clientDirectSources.filter((s) => s.format === "hls").length,
         sources: clientDirectSources,
         downloads: clientDownloads,
-        ...includeEmbeds ? { embeds: optionalEmbeds || [] } : {}
+        ...includeEmbeds ? { embeds: adFreeEmbeds } : {}
       });
     } catch (err) {
       res.status(500).json({ ok: false, error: err?.message || "Stream resolution failed" });
@@ -10126,6 +10184,29 @@ async function resolveImdbIdForTitle(rawTitle, releaseDateStr = "", isSeries = f
   }
 }
 var cinemetaSeasonsCache = /* @__PURE__ */ new Map();
+var tmdbIdCache = /* @__PURE__ */ new Map();
+async function resolveTmdbIdFromImdb(imdbId, isSeries) {
+  if (!imdbId || !imdbId.startsWith("tt")) return "";
+  const cacheKey = `${imdbId}::${isSeries ? "tv" : "movie"}`;
+  const cached = tmdbIdCache.get(cacheKey);
+  if (cached !== void 0) return cached;
+  try {
+    const type = isSeries ? "series" : "movie";
+    const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(imdbId)}.json`, {
+      headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(1800)
+    });
+    if (!res.ok) return "";
+    const json = await res.json();
+    const rawId = json?.meta?.moviedb_id;
+    const tmdb = rawId && /^\d+$/.test(String(rawId)) ? String(rawId) : "";
+    pruneCacheMap(tmdbIdCache, 300);
+    tmdbIdCache.set(cacheKey, tmdb);
+    return tmdb;
+  } catch {
+    return "";
+  }
+}
 async function resolveCinemetaSeriesSeasons(imdbId) {
   if (!imdbId || !imdbId.startsWith("tt")) return [];
   const cached = cinemetaSeasonsCache.get(imdbId);
@@ -10178,6 +10259,39 @@ async function resolveCinemetaSeriesSeasons(imdbId) {
 }
 function buildEmbedBackupSources(_imdbId, _seasonNum, _epNum, _title, _language) {
   return [];
+}
+var AD_FREE_SANDBOX_ATTR = "allow-scripts allow-same-origin allow-forms allow-presentation";
+function buildAdFreeIframeEmbeds(imdbId, tmdbId, seasonNum, epNum) {
+  const id = (tmdbId || imdbId || "").trim();
+  if (!id) return [];
+  const isSeries = seasonNum > 0;
+  const se = Math.max(1, seasonNum || 1);
+  const ep = Math.max(1, epNum || 1);
+  const makeItem = (name, url) => ({
+    name,
+    url,
+    type: "iframe",
+    format: "iframe",
+    adFree: true,
+    sandbox: AD_FREE_SANDBOX_ATTR,
+    referrerPolicy: "no-referrer",
+    iframeHtml: `<iframe src="${url}" sandbox="${AD_FREE_SANDBOX_ATTR}" referrerpolicy="no-referrer" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture" style="width:100%;height:100%;border:0;"></iframe>`
+  });
+  const list = [
+    makeItem(
+      "Server 1 \xB7 VidSrc HD (Ad-Free)",
+      isSeries ? `https://vidsrc.su/embed/tv/${encodeURIComponent(id)}/${se}/${ep}` : `https://vidsrc.su/embed/movie/${encodeURIComponent(id)}`
+    ),
+    makeItem(
+      "Server 2 \xB7 VidFast HD (Ad-Free)",
+      isSeries ? `https://vidfast.pro/tv/${encodeURIComponent(id)}/${se}/${ep}?autoPlay=true&theme=00e68a` : `https://vidfast.pro/movie/${encodeURIComponent(id)}?autoPlay=true&theme=00e68a`
+    ),
+    makeItem(
+      "Server 3 \xB7 VidLink HD (Ad-Free)",
+      isSeries ? `https://vidlink.pro/tv/${encodeURIComponent(id)}/${se}/${ep}?primaryColor=00e68a&autoplay=true` : `https://vidlink.pro/movie/${encodeURIComponent(id)}?primaryColor=00e68a&autoplay=true`
+    )
+  ];
+  return list;
 }
 var mbStartupChunkCache = /* @__PURE__ */ new Map();
 var inFlightStartupPrewarms = /* @__PURE__ */ new Set();
@@ -12679,7 +12793,9 @@ async function startServer(serverless = false) {
     },
     fetchMbPlayStreams: (subjectId, detailPath, se, ep, title, lang, _cookieHeader) => fetchMovieBoxPlayStreams(subjectId, detailPath, se, ep, title, lang, ""),
     resolveImdbId: (title, year, isSeries) => resolveImdbIdForTitle(title, year, isSeries),
+    resolveTmdbId: (imdbId, isSeries) => resolveTmdbIdFromImdb(imdbId, isSeries),
     buildEmbedBackups: (imdbId, se, ep, title, lang) => buildEmbedBackupSources(imdbId, se, ep, title, lang),
+    buildAdFreeEmbeds: (imdbId, tmdbId, se, ep) => buildAdFreeIframeEmbeds(imdbId, tmdbId, se, ep),
     normalizeCards: (items) => normalizeMovieCardList(items),
     encodeGatewayUrl: (rawUrl) => encodeGatewayToken(rawUrl),
     prewarmStreamUrl: (rawUrl) => prewarmMovieBoxStartupChunk(rawUrl),

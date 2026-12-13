@@ -253,7 +253,23 @@ export interface UnifiedApiBridge {
     cookieHeader: string
   ) => Promise<{ sources: StreamSource[]; buttons: DirectDownloadButton[]; streamId?: string }>;
   resolveImdbId: (title: string, year: string, isSeries: boolean) => Promise<string>;
+  resolveTmdbId?: (imdbId: string, isSeries: boolean) => Promise<string>;
   buildEmbedBackups: (imdbId: string, se: number, ep: number, title: string, lang: string) => StreamSource[];
+  buildAdFreeEmbeds?: (
+    imdbId: string,
+    tmdbId: string,
+    se: number,
+    ep: number
+  ) => Array<{
+    name: string;
+    url: string;
+    type: 'iframe';
+    format: 'iframe';
+    adFree: boolean;
+    sandbox: string;
+    referrerPolicy: string;
+    iframeHtml: string;
+  }>;
   normalizeCards: (items: MovieCardItem[]) => MovieCardItem[];
   encodeGatewayUrl?: (rawUrl: string) => string;
   prewarmStreamUrl?: (rawUrl: string) => void;
@@ -2938,7 +2954,8 @@ export function mountUnifiedApiV1AndAdmin(
     const titleQuery = String(req.query.title || req.query.q || '').trim().slice(0, 120);
     let title = titleQuery || detailPath;
     const lang = String(req.query.lang || 'Original Audio').trim();
-    const includeEmbeds = String(req.query.includeEmbeds || '0') === '1';
+    // Ad-Free Sandboxed Iframe Embeds enabled by default for Static Websites (pass ?includeEmbeds=0 to omit)
+    const includeEmbeds = String(req.query.includeEmbeds ?? '1').trim() !== '0';
     const apiOrigin = getPublicApiOrigin(req);
     const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
 
@@ -3149,17 +3166,34 @@ export function mountUnifiedApiV1AndAdmin(
       });
       const clientDownloads = mapClientDownloadButtons(playRes.buttons, apiOrigin, rawApiKey);
 
-      let optionalEmbeds: ReturnType<typeof mapClientSources> | undefined;
+      let adFreeEmbeds: Array<{
+        name: string;
+        url: string;
+        type: 'iframe';
+        format: 'iframe';
+        adFree: boolean;
+        sandbox: string;
+        referrerPolicy: string;
+        iframeHtml: string;
+      }> = [];
       let imdbId: string | null = null;
+      let tmdbId: string | null = null;
       if (includeEmbeds) {
+        const isSeriesItem = resolvedSe > 0;
         imdbId =
           (await Promise.race([
-            bridge.resolveImdbId(title, '', resolvedSe > 0),
-            new Promise<string>((r) => setTimeout(() => r(''), 700)),
+            bridge.resolveImdbId(title, '', isSeriesItem),
+            new Promise<string>((r) => setTimeout(() => r(''), 1400)),
           ])) || null;
-        if (imdbId) {
-          const embedBackups = bridge.buildEmbedBackups(imdbId, resolvedSe, resolvedEp, title, lang);
-          optionalEmbeds = mapClientSources(embedBackups, apiOrigin, rawApiKey, { directOnly: false });
+        if (imdbId && bridge.resolveTmdbId) {
+          tmdbId =
+            (await Promise.race([
+              bridge.resolveTmdbId(imdbId, isSeriesItem),
+              new Promise<string>((r) => setTimeout(() => r(''), 1400)),
+            ])) || null;
+        }
+        if ((imdbId || tmdbId) && bridge.buildAdFreeEmbeds) {
+          adFreeEmbeds = bridge.buildAdFreeEmbeds(imdbId || '', tmdbId || '', resolvedSe, resolvedEp);
         }
       }
 
@@ -3167,7 +3201,7 @@ export function mountUnifiedApiV1AndAdmin(
       res.json({
         ok: true,
         source: 'moviebox',
-        mode: 'direct-with-cors-206-proxy',
+        mode: adFreeEmbeds.length > 0 ? 'direct-apk-with-adfree-web-embeds' : 'direct-with-cors-206-proxy',
         resolvedTitle: title,
         subjectId,
         detailPath,
@@ -3175,6 +3209,7 @@ export function mountUnifiedApiV1AndAdmin(
         season: resolvedSe,
         episode: resolvedEp,
         imdbId,
+        tmdbId,
         playbackHeaders: defaultPlaybackHeaders,
         proxyHeaders: {},
         muteIntroSeconds: 0,
@@ -3184,7 +3219,7 @@ export function mountUnifiedApiV1AndAdmin(
         directHlsCount: clientDirectSources.filter((s) => s.format === 'hls').length,
         sources: clientDirectSources,
         downloads: clientDownloads,
-        ...(includeEmbeds ? { embeds: optionalEmbeds || [] } : {}),
+        ...(includeEmbeds ? { embeds: adFreeEmbeds } : {}),
       });
     } catch (err) {
       res.status(500).json({ ok: false, error: (err as Error)?.message || 'Stream resolution failed' });

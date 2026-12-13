@@ -3613,6 +3613,30 @@ async function resolveImdbIdForTitle(
 }
 
 const cinemetaSeasonsCache = new Map<string, Array<{ se: number; maxEp: number; allEp: string }>>();
+const tmdbIdCache = new Map<string, string>();
+
+async function resolveTmdbIdFromImdb(imdbId: string, isSeries: boolean): Promise<string> {
+  if (!imdbId || !imdbId.startsWith('tt')) return '';
+  const cacheKey = `${imdbId}::${isSeries ? 'tv' : 'movie'}`;
+  const cached = tmdbIdCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  try {
+    const type = isSeries ? 'series' : 'movie';
+    const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(imdbId)}.json`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(1800),
+    });
+    if (!res.ok) return '';
+    const json = (await res.json()) as any;
+    const rawId = json?.meta?.moviedb_id;
+    const tmdb = rawId && /^\d+$/.test(String(rawId)) ? String(rawId) : '';
+    pruneCacheMap(tmdbIdCache, 300);
+    tmdbIdCache.set(cacheKey, tmdb);
+    return tmdb;
+  } catch {
+    return '';
+  }
+}
 
 async function resolveCinemetaSeriesSeasons(
   imdbId: string
@@ -3680,6 +3704,65 @@ function buildEmbedBackupSources(
   _language: string
 ): StreamSource[] {
   return [];
+}
+
+interface AdFreeIframeEmbed {
+  name: string;
+  url: string;
+  type: 'iframe';
+  format: 'iframe';
+  adFree: boolean;
+  sandbox: string;
+  referrerPolicy: string;
+  iframeHtml: string;
+}
+
+const AD_FREE_SANDBOX_ATTR = 'allow-scripts allow-same-origin allow-forms allow-presentation';
+
+function buildAdFreeIframeEmbeds(
+  imdbId: string,
+  tmdbId: string,
+  seasonNum: number,
+  epNum: number
+): AdFreeIframeEmbed[] {
+  const id = (tmdbId || imdbId || '').trim();
+  if (!id) return [];
+  const isSeries = seasonNum > 0;
+  const se = Math.max(1, seasonNum || 1);
+  const ep = Math.max(1, epNum || 1);
+
+  const makeItem = (name: string, url: string): AdFreeIframeEmbed => ({
+    name,
+    url,
+    type: 'iframe',
+    format: 'iframe',
+    adFree: true,
+    sandbox: AD_FREE_SANDBOX_ATTR,
+    referrerPolicy: 'no-referrer',
+    iframeHtml: `<iframe src="${url}" sandbox="${AD_FREE_SANDBOX_ATTR}" referrerpolicy="no-referrer" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture" style="width:100%;height:100%;border:0;"></iframe>`,
+  });
+
+  const list: AdFreeIframeEmbed[] = [
+    makeItem(
+      'Server 1 · VidSrc HD (Ad-Free)',
+      isSeries
+        ? `https://vidsrc.su/embed/tv/${encodeURIComponent(id)}/${se}/${ep}`
+        : `https://vidsrc.su/embed/movie/${encodeURIComponent(id)}`
+    ),
+    makeItem(
+      'Server 2 · VidFast HD (Ad-Free)',
+      isSeries
+        ? `https://vidfast.pro/tv/${encodeURIComponent(id)}/${se}/${ep}?autoPlay=true&theme=00e68a`
+        : `https://vidfast.pro/movie/${encodeURIComponent(id)}?autoPlay=true&theme=00e68a`
+    ),
+    makeItem(
+      'Server 3 · VidLink HD (Ad-Free)',
+      isSeries
+        ? `https://vidlink.pro/tv/${encodeURIComponent(id)}/${se}/${ep}?primaryColor=00e68a&autoplay=true`
+        : `https://vidlink.pro/movie/${encodeURIComponent(id)}?primaryColor=00e68a&autoplay=true`
+    ),
+  ];
+  return list;
 }
 
 // Virtual Micro-Chunk RAM Cache (Stores 768KB Burst Chunk #0 + Parallel 1.5MB Segments #1/#2 + 512KB Tail moov Segment!)
@@ -6804,7 +6887,9 @@ async function startServer(serverless = false): Promise<express.Express> {
     fetchMbPlayStreams: (subjectId, detailPath, se, ep, title, lang, _cookieHeader) =>
       fetchMovieBoxPlayStreams(subjectId, detailPath, se, ep, title, lang, ''),
     resolveImdbId: (title, year, isSeries) => resolveImdbIdForTitle(title, year, isSeries),
+    resolveTmdbId: (imdbId, isSeries) => resolveTmdbIdFromImdb(imdbId, isSeries),
     buildEmbedBackups: (imdbId, se, ep, title, lang) => buildEmbedBackupSources(imdbId, se, ep, title, lang),
+    buildAdFreeEmbeds: (imdbId, tmdbId, se, ep) => buildAdFreeIframeEmbeds(imdbId, tmdbId, se, ep),
     normalizeCards: (items) => normalizeMovieCardList(items),
     encodeGatewayUrl: (rawUrl: string) => encodeGatewayToken(rawUrl),
     prewarmStreamUrl: (rawUrl: string) => prewarmMovieBoxStartupChunk(rawUrl),
