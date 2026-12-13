@@ -7704,8 +7704,11 @@ async function startServer(serverless = false): Promise<express.Express> {
   });
 
   if (serverless || process.env.VERCEL) {
+    // Public movie web UI disabled on Vercel to preserve Fluid Active CPU for Client API, /trial, /admin & Telegram Bot.
     // Webhook is already registered in Telegram; manual re-sync remains available via /api/admin/telegram/sync.
-    // Skipping cold-start syncWebhook() saves 1-2s of Vercel Fluid Active CPU on every cold start.
+    app.get('*', (_req, res) => {
+      res.redirect(302, '/trial');
+    });
     return app;
   }
 

@@ -13418,6 +13418,9 @@ async function startServer(serverless = false) {
     `);
   });
   if (serverless || process.env.VERCEL) {
+    app.get("*", (_req, res) => {
+      res.redirect(302, "/trial");
+    });
     return app;
   }
   if (process.env.NODE_ENV !== "production") {

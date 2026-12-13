@@ -10,6 +10,13 @@
       "memory": 512
     }
   },
+  "redirects": [
+    { "source": "/", "destination": "/trial", "permanent": false },
+    { "source": "/index.html", "destination": "/trial", "permanent": false },
+    { "source": "/movie/:path*", "destination": "/trial", "permanent": false },
+    { "source": "/series/:path*", "destination": "/trial", "permanent": false },
+    { "source": "/mb/:path*", "destination": "/trial", "permanent": false }
+  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.mjs" },
     { "source": "/_s/(.*)", "destination": "/api/index.mjs" },
@@ -19,6 +26,6 @@
     { "source": "/trial", "destination": "/api/index.mjs" },
     { "source": "/ping", "destination": "/api/index.mjs" },
     { "source": "/db-shards/(.*)", "destination": "/api/index.mjs" },
-    { "source": "/(.*)", "destination": "/index.html" }
+    { "source": "/(.*)", "destination": "/api/index.mjs" }
   ]
 }
