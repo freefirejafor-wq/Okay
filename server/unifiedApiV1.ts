@@ -1591,8 +1591,8 @@ export function mountUnifiedApiV1AndAdmin(
       return;
     }
 
-    // Keep multi-instance Vercel serverless instances in sync with Upstash Redis (at most once per 15s)
-    await keyStore.refreshFromCloudIfStale(false, 15_000);
+    // Keep multi-instance Vercel serverless instances in sync with Upstash Redis (at most once per 2 min; 403 below still forces instant refresh)
+    await keyStore.refreshFromCloudIfStale(false, 120_000);
 
     const originHost = extractOriginHost(req);
     const appPackage = String(req.headers['x-app-package'] || '').trim();

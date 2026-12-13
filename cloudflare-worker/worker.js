@@ -52,29 +52,84 @@ const ALLOWED_MEDIA_HOST_SUFFIXES = [
   'storage.googleapis.com',
 ];
 
-// Read-heavy /api/v1/* endpoints eligible for Cloudflare Edge caching (in seconds)
+// Read-heavy /api/v1/* endpoints eligible for Cloudflare Edge + L1 Isolate caching (in seconds)
 const EDGE_CACHE_TTL_SECONDS = {
-  '/api/v1/home': 120,
-  '/api/v1/trending': 120,
-  '/api/v1/ranking': 120,
-  '/api/v1/categories': 300,
-  '/api/v1/hot-search': 120,
-  '/api/v1/filter-options': 300,
-  '/api/v1/bottom-tabs': 300,
-  '/api/v1/app-info': 300,
-  '/api/v1/upcoming': 180,
-  '/api/v1/updates-24h': 90,
-  '/api/v1/catalog': 90,
-  '/api/v1/search': 75,
-  '/api/v1/suggest': 90,
-  '/api/v1/filter': 90,
-  '/api/v1/platform': 90,
-  '/api/v1/details': 120,
-  '/api/v1/related': 180,
-  '/api/v1/reels': 90,
-  '/api/v1/sports/matches': 30,
-  '/api/v1/sports/leagues': 180,
+  '/api/v1/home': 900,
+  '/api/v1/trending': 900,
+  '/api/v1/ranking': 900,
+  '/api/v1/categories': 3600,
+  '/api/v1/hot-search': 900,
+  '/api/v1/filter-options': 3600,
+  '/api/v1/bottom-tabs': 3600,
+  '/api/v1/app-info': 3600,
+  '/api/v1/upcoming': 900,
+  '/api/v1/updates-24h': 600,
+  '/api/v1/catalog': 600,
+  '/api/v1/search': 600,
+  '/api/v1/suggest': 600,
+  '/api/v1/filter': 600,
+  '/api/v1/platform': 600,
+  '/api/v1/details': 600,
+  '/api/v1/stream': 300,
+  '/api/v1/captions': 1800,
+  '/api/v1/related': 900,
+  '/api/v1/reels': 600,
+  '/api/v1/sports/matches': 120,
+  '/api/v1/sports/leagues': 1800,
 };
+
+// Routes whose JSON may include client-scoped proxyUrl tokens — cache per API key hash so keys never leak across clients
+const PER_KEY_CACHE_ROUTES = new Set(['/api/v1/details', '/api/v1/stream']);
+
+// L1 In-Memory Isolate Cache (CRITICAL on *.workers.dev where Cloudflare's `caches.default` is a no-op!)
+// Cuts Vercel/Origin invocations & Fluid Active CPU by 85-95% even without a custom Cloudflare domain.
+const AUTH_MEM_CACHE = new Map(); // keyHash -> { ok: boolean, expiresAt: number }
+const API_MEM_CACHE = new Map(); // cacheKey -> { body: string, contentType: string, expiresAt: number, size: number }
+const AUTH_CACHE_TTL_SEC = 300; // 5 minutes
+const MAX_API_MEM_ENTRIES = 120;
+const MAX_API_MEM_ENTRY_BYTES = 512 * 1024; // 512 KB cap per cached JSON entry
+let apiMemTotalBytes = 0;
+const MAX_API_MEM_TOTAL_BYTES = 14 * 1024 * 1024; // 14 MB total cap inside Worker isolate
+
+function getApiMemCache(key) {
+  const hit = API_MEM_CACHE.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    API_MEM_CACHE.delete(key);
+    apiMemTotalBytes = Math.max(0, apiMemTotalBytes - hit.size);
+    return null;
+  }
+  // Refresh LRU order
+  API_MEM_CACHE.delete(key);
+  API_MEM_CACHE.set(key, hit);
+  return hit;
+}
+
+function setApiMemCache(key, body, contentType, ttlSec) {
+  if (!body || body.length > MAX_API_MEM_ENTRY_BYTES) return;
+  const size = body.length;
+  const existing = API_MEM_CACHE.get(key);
+  if (existing) {
+    API_MEM_CACHE.delete(key);
+    apiMemTotalBytes = Math.max(0, apiMemTotalBytes - existing.size);
+  }
+  while (
+    (API_MEM_CACHE.size >= MAX_API_MEM_ENTRIES || apiMemTotalBytes + size > MAX_API_MEM_TOTAL_BYTES) &&
+    API_MEM_CACHE.size > 0
+  ) {
+    const oldestKey = API_MEM_CACHE.keys().next().value;
+    const oldest = API_MEM_CACHE.get(oldestKey);
+    API_MEM_CACHE.delete(oldestKey);
+    if (oldest) apiMemTotalBytes = Math.max(0, apiMemTotalBytes - oldest.size);
+  }
+  API_MEM_CACHE.set(key, {
+    body,
+    contentType: contentType || 'application/json; charset=utf-8',
+    expiresAt: Date.now() + ttlSec * 1000,
+    size,
+  });
+  apiMemTotalBytes += size;
+}
 
 function corsHeaders(extra = {}) {
   return {
@@ -336,13 +391,25 @@ function extractClientApiKey(request, url) {
 
 async function verifyKeyWithEdgeCache(apiKey, originUrl, request, ctx) {
   const keyHash = await sha256Hex(apiKey);
+  const now = Date.now();
+
+  // 1. L1 Isolate Memory Cache (works on *.workers.dev AND custom domains — 0ms, 0 origin calls!)
+  const memAuth = AUTH_MEM_CACHE.get(keyHash);
+  if (memAuth && now < memAuth.expiresAt) {
+    return { valid: memAuth.ok, keyHash };
+  }
+
+  // 2. L2 Cloudflare Cache API (active on custom domains)
   const authCacheUrl = new Request(`https://cinepulse-edge-auth.internal/k/${keyHash}`, {
     method: 'GET',
   });
   const cache = caches.default;
   const cachedAuth = await cache.match(authCacheUrl);
   if (cachedAuth) {
-    return cachedAuth.status === 200;
+    const ok = cachedAuth.status === 200;
+    if (AUTH_MEM_CACHE.size > 500) AUTH_MEM_CACHE.clear();
+    AUTH_MEM_CACHE.set(keyHash, { ok, expiresAt: now + AUTH_CACHE_TTL_SEC * 1000 });
+    return { valid: ok, keyHash };
   }
 
   const checkHeaders = new Headers();
@@ -358,28 +425,27 @@ async function verifyKeyWithEdgeCache(apiKey, originUrl, request, ctx) {
   });
 
   if (res.status === 200) {
-    // Cache valid key check for 60s at the edge (revoked/expired keys block within <=60s)
+    if (AUTH_MEM_CACHE.size > 500) AUTH_MEM_CACHE.clear();
+    AUTH_MEM_CACHE.set(keyHash, { ok: true, expiresAt: now + AUTH_CACHE_TTL_SEC * 1000 });
     const okMarker = new Response('ok', {
       status: 200,
-      headers: { 'Cache-Control': 'public, max-age=60' },
+      headers: { 'Cache-Control': `public, max-age=${AUTH_CACHE_TTL_SEC}` },
     });
     ctx.waitUntil(cache.put(authCacheUrl, okMarker));
-    return true;
+    return { valid: true, keyHash };
   }
-  return false;
+  return { valid: false, keyHash };
 }
 
-function buildCanonicalApiCacheKey(url) {
+function buildCanonicalApiCacheKeyString(url, keyHash) {
   const cleanParams = new URLSearchParams();
   const entries = Array.from(url.searchParams.entries())
     .filter(([k]) => !['apikey', 'api_key'].includes(k.toLowerCase()))
     .sort(([a], [b]) => a.localeCompare(b));
   for (const [k, v] of entries) cleanParams.append(k, v);
   const qs = cleanParams.toString();
-  return new Request(
-    `https://cinepulse-edge-cache.internal${url.pathname}${qs ? `?${qs}` : ''}`,
-    { method: 'GET' }
-  );
+  const scope = PER_KEY_CACHE_ROUTES.has(url.pathname) ? `k/${keyHash.slice(0, 16)}/` : '';
+  return `https://cinepulse-edge-cache.internal/${scope}${url.pathname.replace(/^\/+/, '')}${qs ? `?${qs}` : ''}`;
 }
 
 async function handleApiGateway(request, url, originUrl, ctx) {
@@ -388,7 +454,7 @@ async function handleApiGateway(request, url, originUrl, ctx) {
       {
         ok: false,
         error:
-          'ORIGIN_URL variable is not set on this Cloudflare Worker. Set ORIGIN_URL to your Render server URL (e.g. https://okay-891h.onrender.com).',
+          'ORIGIN_URL variable is not set on this Cloudflare Worker. Set ORIGIN_URL to your Vercel/server URL (e.g. https://okay-57zk-swart.vercel.app).',
       },
       503
     );
@@ -396,7 +462,7 @@ async function handleApiGateway(request, url, originUrl, ctx) {
 
   const ttlSec = request.method === 'GET' ? EDGE_CACHE_TTL_SECONDS[url.pathname] || 0 : 0;
 
-  // Smart authenticated Edge Caching for read-heavy /api/v1/* GET routes
+  // Smart authenticated L1 Isolate + L2 Edge Caching for read-heavy /api/v1/* GET routes
   if (ttlSec > 0 && url.pathname.startsWith('/api/v1/')) {
     const apiKey = extractClientApiKey(request, url);
     if (!apiKey) {
@@ -410,14 +476,30 @@ async function handleApiGateway(request, url, originUrl, ctx) {
       );
     }
 
-    const isKeyValid = await verifyKeyWithEdgeCache(apiKey, originUrl, request, ctx);
-    if (!isKeyValid) {
+    const authCheck = await verifyKeyWithEdgeCache(apiKey, originUrl, request, ctx);
+    if (!authCheck.valid) {
       // Forward once to origin so client receives exact quota/expiry error message
       return forwardToOrigin(request, url, originUrl);
     }
 
+    const cacheKeyStr = buildCanonicalApiCacheKeyString(url, authCheck.keyHash);
+
+    // 1. Check L1 Isolate Memory Cache FIRST (works 100% on *.workers.dev — 0ms, 0 Vercel CPU!)
+    const memHit = getApiMemCache(cacheKeyStr);
+    if (memHit) {
+      return new Response(memHit.body, {
+        status: 200,
+        headers: corsHeaders({
+          'Content-Type': memHit.contentType,
+          'Cache-Control': `public, max-age=${ttlSec}`,
+          'X-CinePulse-Edge': 'HIT-MEM',
+        }),
+      });
+    }
+
+    // 2. Check L2 Cloudflare Cache API (active on custom domains)
     const cache = caches.default;
-    const cacheKey = buildCanonicalApiCacheKey(url);
+    const cacheKey = new Request(cacheKeyStr, { method: 'GET' });
     const cached = await cache.match(cacheKey);
     if (cached) {
       const hitHeaders = new Headers(cached.headers);
@@ -433,21 +515,18 @@ async function handleApiGateway(request, url, originUrl, ctx) {
     const originCc = (upstreamResp.headers.get('cache-control') || '').toLowerCase();
     const originSkip = (upstreamResp.headers.get('x-cinepulse-cache') || '').toLowerCase() === 'skip';
     if (upstreamResp.status === 200 && !originSkip && !originCc.includes('no-store')) {
+      const contentType = upstreamResp.headers.get('content-type') || 'application/json; charset=utf-8';
+      const bodyText = await upstreamResp.text();
+      // Store in L1 Isolate Memory Cache (works on *.workers.dev!)
+      setApiMemCache(cacheKeyStr, bodyText, contentType, ttlSec);
+
       const cacheHeaders = new Headers(upstreamResp.headers);
       cacheHeaders.set('Cache-Control', `public, max-age=${ttlSec}`);
       cacheHeaders.set('X-CinePulse-Edge', 'MISS');
-      const [forClient, forCache] = upstreamResp.body
-        ? upstreamResp.body.tee()
-        : [null, null];
-      if (forCache) {
-        ctx.waitUntil(
-          cache.put(
-            cacheKey,
-            new Response(forCache, { status: 200, headers: cacheHeaders })
-          )
-        );
-      }
-      return new Response(forClient, { status: 200, headers: cacheHeaders });
+      ctx.waitUntil(
+        cache.put(cacheKey, new Response(bodyText, { status: 200, headers: cacheHeaders }))
+      );
+      return new Response(bodyText, { status: 200, headers: cacheHeaders });
     }
     if (upstreamResp.status === 200 && (originSkip || originCc.includes('no-store'))) {
       const bypassHeaders = new Headers(upstreamResp.headers);

@@ -3866,7 +3866,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
       next();
       return;
     }
-    await keyStore.refreshFromCloudIfStale(false, 15e3);
+    await keyStore.refreshFromCloudIfStale(false, 12e4);
     const originHost = extractOriginHost(req);
     const appPackage = String(req.headers["x-app-package"] || "").trim();
     let check = keyStore.validateRequestKey(rawKey, originHost, appPackage);
@@ -13418,13 +13418,6 @@ async function startServer(serverless = false) {
     `);
   });
   if (serverless || process.env.VERCEL) {
-    if (process.env.VERCEL_ENV === "production" && telegramBotRef) {
-      await Promise.race([
-        telegramBotRef.syncWebhook().catch(() => {
-        }),
-        new Promise((r) => setTimeout(r, 3e3))
-      ]);
-    }
     return app;
   }
   if (process.env.NODE_ENV !== "production") {
