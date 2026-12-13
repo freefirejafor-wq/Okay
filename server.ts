@@ -65,7 +65,7 @@ interface MirrorNodeConfig {
 
 const SERVER_NODES: MirrorNodeConfig[] = [
   { id: 'node-moviebox', name: 'CinePulse HD', region: 'CinePulse Global 4K/1080p Cloud', origin: 'https://h5-api.aoneroom.com' },
-  { id: 'node-mlbd', name: 'CinePulse Bangla & South Hub', region: 'CinePulse Direct BD/Cloud', origin: 'https://pzpn8a.movielinkbd.at' },
+  { id: 'node-mlbd', name: 'CinePulse Bangla & South Hub', region: 'CinePulse Direct BD/Cloud', origin: 'https://gajmj5.movielinkbd.cx' },
 ];
 
 function getCustomMovieLinkBdOrigin(): string {
@@ -73,8 +73,10 @@ function getCustomMovieLinkBdOrigin(): string {
   return /^https?:\/\/[a-z0-9.-]+/i.test(raw) ? raw : '';
 }
 
-let activeMovieLinkBdOrigin = getCustomMovieLinkBdOrigin() || 'https://pzpn8a.movielinkbd.at';
+let activeMovieLinkBdOrigin = getCustomMovieLinkBdOrigin() || 'https://gajmj5.movielinkbd.cx';
 const MOVIELINKBD_DISCOVERY_HUBS = [
+  'https://gajmj5.movielinkbd.cx/',
+  'https://movielinkbd.cx/',
   'https://movielinkbd.at/',
   'https://movielinkbd.com/',
   'https://movielinkbd.one/',
@@ -677,10 +679,10 @@ async function fetchFromMirrors(
   }
 
   const runMirrorFetch = (async () => {
-    // Race top 2 mirror nodes in parallel for sub-second response!
+    // Race top 2 mirror nodes in parallel (6.5s timeout handles 500KB+ MovieLinkBD homepage reliably!)
     try {
       const winner = await Promise.any(
-        orderedNodes.slice(0, 2).map((node) => attemptNode(node, 3500))
+        orderedNodes.slice(0, 2).map((node) => attemptNode(node, 6500))
       );
       pruneCacheMap(mirrorHtmlCache, 12);
       mirrorHtmlCache.set(mirrorKey, { data: winner, expiresAt: Date.now() + 30_000 });
@@ -688,7 +690,7 @@ async function fetchFromMirrors(
     } catch {
       for (const node of orderedNodes.slice(2)) {
         try {
-          const fallbackWinner = await attemptNode(node, 3500);
+          const fallbackWinner = await attemptNode(node, 6500);
           pruneCacheMap(mirrorHtmlCache, 12);
           mirrorHtmlCache.set(mirrorKey, { data: fallbackWinner, expiresAt: Date.now() + 30_000 });
           return fallbackWinner;
@@ -698,8 +700,8 @@ async function fetchFromMirrors(
       }
     }
     if (!customOrigin) {
-      // Short 90s cooldown when all MovieLinkBD mirrors are Cloudflare-challenged so API stays sub-300ms
-      mlbdCloudflareBlockedUntil = Date.now() + 90_000;
+      // Brief 15s cooldown when mirrors fail so recovery is fast
+      mlbdCloudflareBlockedUntil = Date.now() + 15_000;
     }
     throw new Error('All cinema stream nodes unreachable');
   })();
@@ -891,16 +893,7 @@ function isAllowedMlbdFileUrl(rawUrl: string): boolean {
     }
     const isMlbdHost =
       (activeHost && host === activeHost) ||
-      host === 'movielinkbd.at' ||
-      host.endsWith('.movielinkbd.at') ||
-      host === 'movielinkbd.com' ||
-      host.endsWith('.movielinkbd.com') ||
-      host === 'movielinkbd.one' ||
-      host.endsWith('.movielinkbd.one') ||
-      host === 'movielinkbd.work' ||
-      host.endsWith('.movielinkbd.work') ||
-      host === 'movielinkbd.shop' ||
-      host.endsWith('.movielinkbd.shop');
+      /(?:^|\.)movielinkbd\.[a-z]{2,}$/i.test(host);
     return isMlbdHost && u.pathname.startsWith('/file/');
   } catch {
     return false;
@@ -1710,7 +1703,7 @@ async function fetchMovieLinkBdCatalog(
   const mlPath = mapCategoryToMovieLinkBdPath(rawPath, page, search);
   try {
     const { html, finalOrigin } = await fetchFromMirrors(mlPath, 'node-mlbd');
-    if (finalOrigin && finalOrigin.includes('movielinkbd.at')) {
+    if (finalOrigin && /movielinkbd\.[a-z]{2,}/i.test(finalOrigin)) {
       activeMovieLinkBdOrigin = finalOrigin;
       SERVER_NODES[1].origin = finalOrigin;
     }
@@ -1719,7 +1712,19 @@ async function fetchMovieLinkBdCatalog(
       return parsed;
     }
   } catch {
-    void discoverActiveMovieLinkBdOrigin(true);
+    try {
+      await discoverActiveMovieLinkBdOrigin(true);
+      mlbdCloudflareBlockedUntil = 0;
+      const { html, finalOrigin } = await fetchFromMirrors(mlPath, 'node-mlbd');
+      if (finalOrigin && /movielinkbd\.[a-z]{2,}/i.test(finalOrigin)) {
+        activeMovieLinkBdOrigin = finalOrigin;
+        SERVER_NODES[1].origin = finalOrigin;
+      }
+      const parsed = parseMovieCards(html);
+      if (parsed.items.length > 0) return parsed;
+    } catch {
+      // fallback to empty
+    }
   }
   return { items: [], maxPage: 1 };
 }
@@ -1756,7 +1761,7 @@ async function fetchMovieLinkBdFilter(params: {
   const appliedPath = qs.toString() ? `/filter?${qs.toString()}` : '/filter';
   try {
     const { html, finalOrigin } = await fetchFromMirrors(appliedPath, 'node-mlbd');
-    if (finalOrigin && finalOrigin.includes('movielinkbd.at')) {
+    if (finalOrigin && /movielinkbd\.[a-z]{2,}/i.test(finalOrigin)) {
       activeMovieLinkBdOrigin = finalOrigin;
       SERVER_NODES[1].origin = finalOrigin;
     }
@@ -5914,7 +5919,7 @@ async function startServer(serverless = false): Promise<express.Express> {
     if (rawPath && !rawPath.startsWith('/mb/')) {
       try {
         const { html, finalOrigin } = await fetchFromMirrors(rawPath, 'node-mlbd');
-        if (finalOrigin && finalOrigin.includes('movielinkbd.at')) {
+        if (finalOrigin && /movielinkbd\.[a-z]{2,}/i.test(finalOrigin)) {
           activeMovieLinkBdOrigin = finalOrigin;
           SERVER_NODES[1].origin = finalOrigin;
         }
@@ -6770,7 +6775,7 @@ async function startServer(serverless = false): Promise<express.Express> {
     fetchMlbdDetail: async (rawPath, _titleHint) => {
       try {
         const { html, finalOrigin } = await fetchFromMirrors(rawPath, 'node-mlbd');
-        if (finalOrigin && finalOrigin.includes('movielinkbd.at')) {
+        if (finalOrigin && /movielinkbd\.[a-z]{2,}/i.test(finalOrigin)) {
           activeMovieLinkBdOrigin = finalOrigin;
           SERVER_NODES[1].origin = finalOrigin;
         }

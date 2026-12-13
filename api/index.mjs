@@ -4134,7 +4134,10 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
       const mbHasData = !includeMb || Boolean(
         movieboxBlock && (Array.isArray(movieboxBlock.shelves) && movieboxBlock.shelves.length > 0 || Array.isArray(movieboxBlock.trending) && movieboxBlock.trending.length > 0)
       );
-      if (mbHasData) {
+      const mlbdHasData = !includeMlbd || Boolean(
+        movielinkbdBlock && (Array.isArray(movielinkbdBlock.latestUploads) && movielinkbdBlock.latestUploads.length > 0 || Array.isArray(movielinkbdBlock.bangla) && movielinkbdBlock.bangla.length > 0)
+      );
+      if (mbHasData && mlbdHasData) {
         res.setHeader("Cache-Control", "public, max-age=120, stale-while-revalidate=600");
       } else {
         res.setHeader("Cache-Control", "no-store");
@@ -4187,7 +4190,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
         return aCam - bCam;
       }) : [];
       const mlbdItems = includeMlbd ? tagMovieLinkBdCards(mlbdRes.items).filter((c) => !excludeAdult || !c.isAdult) : [];
-      if (mbItems.length === 0 && mlbdItems.length === 0) {
+      if (includeMb && mbItems.length === 0 || includeMlbd && mlbdItems.length === 0) {
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("X-CinePulse-Cache", "skip");
       }
@@ -4277,7 +4280,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
           return scoreCard(b) - scoreCard(a);
         });
       }
-      if (mbItems.length === 0 && mlbdItems.length === 0) {
+      if (includeMb && mbItems.length === 0 || includeMlbd && mlbdItems.length === 0) {
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("X-CinePulse-Cache", "skip");
       }
@@ -7267,14 +7270,16 @@ process.on("unhandledRejection", (reason) => {
 });
 var SERVER_NODES = [
   { id: "node-moviebox", name: "CinePulse HD", region: "CinePulse Global 4K/1080p Cloud", origin: "https://h5-api.aoneroom.com" },
-  { id: "node-mlbd", name: "CinePulse Bangla & South Hub", region: "CinePulse Direct BD/Cloud", origin: "https://pzpn8a.movielinkbd.at" }
+  { id: "node-mlbd", name: "CinePulse Bangla & South Hub", region: "CinePulse Direct BD/Cloud", origin: "https://gajmj5.movielinkbd.cx" }
 ];
 function getCustomMovieLinkBdOrigin() {
   const raw = String(process.env.MLBD_CUSTOM_ORIGIN || "").trim().replace(/\/+$/, "");
   return /^https?:\/\/[a-z0-9.-]+/i.test(raw) ? raw : "";
 }
-var activeMovieLinkBdOrigin = getCustomMovieLinkBdOrigin() || "https://pzpn8a.movielinkbd.at";
+var activeMovieLinkBdOrigin = getCustomMovieLinkBdOrigin() || "https://gajmj5.movielinkbd.cx";
 var MOVIELINKBD_DISCOVERY_HUBS = [
+  "https://gajmj5.movielinkbd.cx/",
+  "https://movielinkbd.cx/",
   "https://movielinkbd.at/",
   "https://movielinkbd.com/",
   "https://movielinkbd.one/",
@@ -7748,7 +7753,7 @@ async function fetchFromMirrors(targetPath, preferredNodeId) {
   const runMirrorFetch = (async () => {
     try {
       const winner = await Promise.any(
-        orderedNodes.slice(0, 2).map((node) => attemptNode(node, 3500))
+        orderedNodes.slice(0, 2).map((node) => attemptNode(node, 6500))
       );
       pruneCacheMap(mirrorHtmlCache, 12);
       mirrorHtmlCache.set(mirrorKey, { data: winner, expiresAt: Date.now() + 3e4 });
@@ -7756,7 +7761,7 @@ async function fetchFromMirrors(targetPath, preferredNodeId) {
     } catch {
       for (const node of orderedNodes.slice(2)) {
         try {
-          const fallbackWinner = await attemptNode(node, 3500);
+          const fallbackWinner = await attemptNode(node, 6500);
           pruneCacheMap(mirrorHtmlCache, 12);
           mirrorHtmlCache.set(mirrorKey, { data: fallbackWinner, expiresAt: Date.now() + 3e4 });
           return fallbackWinner;
@@ -7765,7 +7770,7 @@ async function fetchFromMirrors(targetPath, preferredNodeId) {
       }
     }
     if (!customOrigin) {
-      mlbdCloudflareBlockedUntil = Date.now() + 9e4;
+      mlbdCloudflareBlockedUntil = Date.now() + 15e3;
     }
     throw new Error("All cinema stream nodes unreachable");
   })();
@@ -7901,7 +7906,7 @@ function isAllowedMlbdFileUrl(rawUrl) {
     } catch {
       activeHost = "";
     }
-    const isMlbdHost = activeHost && host === activeHost || host === "movielinkbd.at" || host.endsWith(".movielinkbd.at") || host === "movielinkbd.com" || host.endsWith(".movielinkbd.com") || host === "movielinkbd.one" || host.endsWith(".movielinkbd.one") || host === "movielinkbd.work" || host.endsWith(".movielinkbd.work") || host === "movielinkbd.shop" || host.endsWith(".movielinkbd.shop");
+    const isMlbdHost = activeHost && host === activeHost || /(?:^|\.)movielinkbd\.[a-z]{2,}$/i.test(host);
     return isMlbdHost && u.pathname.startsWith("/file/");
   } catch {
     return false;
@@ -8517,7 +8522,7 @@ async function fetchMovieLinkBdCatalog(rawPath, page = 1, search = "") {
   const mlPath = mapCategoryToMovieLinkBdPath(rawPath, page, search);
   try {
     const { html, finalOrigin } = await fetchFromMirrors(mlPath, "node-mlbd");
-    if (finalOrigin && finalOrigin.includes("movielinkbd.at")) {
+    if (finalOrigin && /movielinkbd\.[a-z]{2,}/i.test(finalOrigin)) {
       activeMovieLinkBdOrigin = finalOrigin;
       SERVER_NODES[1].origin = finalOrigin;
     }
@@ -8526,7 +8531,18 @@ async function fetchMovieLinkBdCatalog(rawPath, page = 1, search = "") {
       return parsed;
     }
   } catch {
-    void discoverActiveMovieLinkBdOrigin(true);
+    try {
+      await discoverActiveMovieLinkBdOrigin(true);
+      mlbdCloudflareBlockedUntil = 0;
+      const { html, finalOrigin } = await fetchFromMirrors(mlPath, "node-mlbd");
+      if (finalOrigin && /movielinkbd\.[a-z]{2,}/i.test(finalOrigin)) {
+        activeMovieLinkBdOrigin = finalOrigin;
+        SERVER_NODES[1].origin = finalOrigin;
+      }
+      const parsed = parseMovieCards(html);
+      if (parsed.items.length > 0) return parsed;
+    } catch {
+    }
   }
   return { items: [], maxPage: 1 };
 }
@@ -8550,7 +8566,7 @@ async function fetchMovieLinkBdFilter(params) {
   const appliedPath = qs.toString() ? `/filter?${qs.toString()}` : "/filter";
   try {
     const { html, finalOrigin } = await fetchFromMirrors(appliedPath, "node-mlbd");
-    if (finalOrigin && finalOrigin.includes("movielinkbd.at")) {
+    if (finalOrigin && /movielinkbd\.[a-z]{2,}/i.test(finalOrigin)) {
       activeMovieLinkBdOrigin = finalOrigin;
       SERVER_NODES[1].origin = finalOrigin;
     }
@@ -11938,7 +11954,7 @@ async function startServer(serverless = false) {
     if (rawPath && !rawPath.startsWith("/mb/")) {
       try {
         const { html, finalOrigin } = await fetchFromMirrors(rawPath, "node-mlbd");
-        if (finalOrigin && finalOrigin.includes("movielinkbd.at")) {
+        if (finalOrigin && /movielinkbd\.[a-z]{2,}/i.test(finalOrigin)) {
           activeMovieLinkBdOrigin = finalOrigin;
           SERVER_NODES[1].origin = finalOrigin;
         }
@@ -12631,7 +12647,7 @@ async function startServer(serverless = false) {
     fetchMlbdDetail: async (rawPath, _titleHint) => {
       try {
         const { html, finalOrigin } = await fetchFromMirrors(rawPath, "node-mlbd");
-        if (finalOrigin && finalOrigin.includes("movielinkbd.at")) {
+        if (finalOrigin && /movielinkbd\.[a-z]{2,}/i.test(finalOrigin)) {
           activeMovieLinkBdOrigin = finalOrigin;
           SERVER_NODES[1].origin = finalOrigin;
         }

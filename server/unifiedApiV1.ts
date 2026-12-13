@@ -1921,7 +1921,12 @@ export function mountUnifiedApiV1AndAdmin(
           ((Array.isArray(movieboxBlock.shelves) && movieboxBlock.shelves.length > 0) ||
             (Array.isArray(movieboxBlock.trending) && movieboxBlock.trending.length > 0))
       );
-      if (mbHasData) {
+      const mlbdHasData = !includeMlbd || Boolean(
+        movielinkbdBlock &&
+          ((Array.isArray(movielinkbdBlock.latestUploads) && movielinkbdBlock.latestUploads.length > 0) ||
+            (Array.isArray(movielinkbdBlock.bangla) && movielinkbdBlock.bangla.length > 0))
+      );
+      if (mbHasData && mlbdHasData) {
         res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=600');
       } else {
         res.setHeader('Cache-Control', 'no-store');
@@ -1990,7 +1995,7 @@ export function mountUnifiedApiV1AndAdmin(
         ? tagMovieLinkBdCards(mlbdRes.items).filter((c) => !excludeAdult || !c.isAdult)
         : [];
 
-      if (mbItems.length === 0 && mlbdItems.length === 0) {
+      if ((includeMb && mbItems.length === 0) || (includeMlbd && mlbdItems.length === 0)) {
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-CinePulse-Cache', 'skip');
       }
@@ -2107,7 +2112,7 @@ export function mountUnifiedApiV1AndAdmin(
         });
       }
 
-      if (mbItems.length === 0 && mlbdItems.length === 0) {
+      if ((includeMb && mbItems.length === 0) || (includeMlbd && mlbdItems.length === 0)) {
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-CinePulse-Cache', 'skip');
       }

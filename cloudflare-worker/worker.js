@@ -35,6 +35,7 @@ const ALLOWED_MEDIA_HOST_SUFFIXES = [
   'h5-static.aoneroom.com',
   'fsl.movielink.tv',
   'movielink.tv',
+  'movielinkbd.cx',
   'movielinkbd.at',
   'movielinkbd.li',
   'movielinkbd.to',
