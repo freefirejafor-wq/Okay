@@ -2785,9 +2785,11 @@ function generateMovieBoxClientToken(clockOffsetSec = 0) {
 }
 function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
   const v1Cache = new BoundedTtlCache(100);
-  setInterval(() => {
-    v1Cache.sweepExpired();
-  }, 6e4).unref();
+  if (!process.env.VERCEL) {
+    setInterval(() => {
+      v1Cache.sweepExpired();
+    }, 6e4).unref();
+  }
   const inFlightUpstream = /* @__PURE__ */ new Map();
   let cachedJwtToken = "";
   let cachedJwtCookie = "";
@@ -3033,6 +3035,10 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
       const sep = absUrl.includes("?") ? "&" : "?";
       return `${absUrl}${sep}api_key=${encodeURIComponent(rawApiKey)}`;
     };
+    const isV1ServerStreamProxyEnabled = () => {
+      const raw = String(process.env.ENABLE_V1_STREAM_PROXY ?? "").trim().toLowerCase();
+      return !(raw === "false" || raw === "0" || raw === "off" || raw === "no");
+    };
     const buildProxyFromDirect = (directHttpUrl) => {
       if (!/^https?:\/\//i.test(directHttpUrl)) return void 0;
       if (isMlbdHtmlDownloadPageUrl(directHttpUrl)) return void 0;
@@ -3041,6 +3047,7 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
         const cfUrl = buildCloudflareEdgeUrl(directHttpUrl, { kind: "stream" });
         if (cfUrl) return cfUrl;
       }
+      if (!isV1ServerStreamProxyEnabled()) return void 0;
       if (!apiOrigin || !bridge.encodeGatewayUrl) return void 0;
       const endpoint = isHls ? "/api/mb-stream" : "/api/mb-stream.mp4";
       const tok = bridge.encodeGatewayUrl(directHttpUrl);
@@ -3086,10 +3093,10 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
       };
     }
     if (decodedDirect && /^https?:\/\//i.test(decodedDirect)) {
-      const cleanProxy = buildProxyFromDirect(decodedDirect) || absoluteProxy;
+      const cleanProxy = buildProxyFromDirect(decodedDirect);
       return {
         url: decodedDirect,
-        proxyUrl: cleanProxy,
+        ...cleanProxy ? { proxyUrl: cleanProxy } : {},
         isDirectMedia: true
       };
     }
@@ -5543,8 +5550,10 @@ function mountUnifiedApiV1AndAdmin(app, keyStore, bridge) {
     void fetchMlbdHubs().catch(() => {
     });
   };
-  setTimeout(prewarmUnifiedV1Caches, 400).unref();
-  setInterval(prewarmUnifiedV1Caches, 4 * 6e4).unref();
+  if (!process.env.VERCEL) {
+    setTimeout(prewarmUnifiedV1Caches, 400).unref();
+    setInterval(prewarmUnifiedV1Caches, 4 * 6e4).unref();
+  }
   return {
     getLiveHealthSummary: async () => {
       const [mlbdOrigin, mbRes, sportRes] = await Promise.all([
@@ -12095,10 +12104,12 @@ async function startServer(serverless = false) {
         return;
       }
     }
-    if (isDownload && !/\.m3u8(\?|$)/i.test(targetUrl)) {
+    const rawV1ProxyFlag = String(process.env.ENABLE_V1_STREAM_PROXY ?? "").trim().toLowerCase();
+    const serverStreamProxyDisabled = rawV1ProxyFlag === "false" || rawV1ProxyFlag === "0" || rawV1ProxyFlag === "off" || rawV1ProxyFlag === "no";
+    if ((isDownload || serverStreamProxyDisabled) && !/\.m3u8(\?|$)/i.test(targetUrl)) {
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("Referrer-Policy", "no-referrer");
-      res.setHeader("X-CinePulse-Edge", "REDIRECT-DIRECT-DOWNLOAD");
+      res.setHeader("X-CinePulse-Edge", isDownload ? "REDIRECT-DIRECT-DOWNLOAD" : "REDIRECT-DIRECT-OFFLOAD");
       res.redirect(302, targetUrl);
       return;
     }
@@ -12716,14 +12727,16 @@ async function startServer(serverless = false) {
     } catch {
     }
   };
-  setInterval(() => {
-    const now = Date.now();
-    for (const [hash, sess] of iosHlsSessions.entries()) {
-      if (now - sess.lastAccess > 12e4) {
-        cleanupIosHlsSession(hash);
+  if (!process.env.VERCEL) {
+    setInterval(() => {
+      const now = Date.now();
+      for (const [hash, sess] of iosHlsSessions.entries()) {
+        if (now - sess.lastAccess > 12e4) {
+          cleanupIosHlsSession(hash);
+        }
       }
-    }
-  }, 3e4).unref();
+    }, 3e4).unref();
+  }
   const ensureIosHlsSession = async (targetUrl) => {
     const hash = crypto5.createHash("sha1").update(targetUrl).digest("hex").slice(0, 16);
     const existing = iosHlsSessions.get(hash);

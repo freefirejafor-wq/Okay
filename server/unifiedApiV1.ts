@@ -275,9 +275,11 @@ export function mountUnifiedApiV1AndAdmin(
   bridge: UnifiedApiBridge
 ) {
   const v1Cache = new BoundedTtlCache<unknown>(100);
-  setInterval(() => {
-    v1Cache.sweepExpired();
-  }, 60_000).unref();
+  if (!process.env.VERCEL) {
+    setInterval(() => {
+      v1Cache.sweepExpired();
+    }, 60_000).unref();
+  }
   const inFlightUpstream = new Map<string, Promise<{ ok: boolean; status: number; host: string; data: unknown }>>();
   let cachedJwtToken = '';
   let cachedJwtCookie = '';
@@ -608,15 +610,22 @@ export function mountUnifiedApiV1AndAdmin(
       return `${absUrl}${sep}api_key=${encodeURIComponent(rawApiKey)}`;
     };
 
+    const isV1ServerStreamProxyEnabled = (): boolean => {
+      const raw = String(process.env.ENABLE_V1_STREAM_PROXY ?? '').trim().toLowerCase();
+      return !(raw === 'false' || raw === '0' || raw === 'off' || raw === 'no');
+    };
+
     const buildProxyFromDirect = (directHttpUrl: string): string | undefined => {
       if (!/^https?:\/\//i.test(directHttpUrl)) return undefined;
       if (isMlbdHtmlDownloadPageUrl(directHttpUrl)) return undefined;
       const isHls = /\.m3u8(\?|$)/i.test(directHttpUrl);
-      // Offload non-HLS direct video proxy traffic 100% to Cloudflare Worker when configured (0 bytes on Render!)
+      // Offload non-HLS direct video proxy traffic 100% to Cloudflare Worker when configured (0 bytes on Vercel/Render!)
       if (!isHls && isCloudflareEdgeEnabled()) {
         const cfUrl = buildCloudflareEdgeUrl(directHttpUrl, { kind: 'stream' });
         if (cfUrl) return cfUrl;
       }
+      // Respect ENABLE_V1_STREAM_PROXY=false so non-CF streams (e.g. MovieBox hakunaymatata.com) NEVER burn Vercel Fluid Active CPU!
+      if (!isV1ServerStreamProxyEnabled()) return undefined;
       if (!apiOrigin || !bridge.encodeGatewayUrl) return undefined;
       const endpoint = isHls ? '/api/mb-stream' : '/api/mb-stream.mp4';
       const tok = bridge.encodeGatewayUrl(directHttpUrl);
@@ -670,10 +679,10 @@ export function mountUnifiedApiV1AndAdmin(
     }
 
     if (decodedDirect && /^https?:\/\//i.test(decodedDirect)) {
-      const cleanProxy = buildProxyFromDirect(decodedDirect) || absoluteProxy;
+      const cleanProxy = buildProxyFromDirect(decodedDirect);
       return {
         url: decodedDirect,
-        proxyUrl: cleanProxy,
+        ...(cleanProxy ? { proxyUrl: cleanProxy } : {}),
         isDirectMedia: true,
       };
     }
@@ -3701,8 +3710,10 @@ export function mountUnifiedApiV1AndAdmin(
     }).catch(() => {});
     void fetchMlbdHubs().catch(() => {});
   };
-  setTimeout(prewarmUnifiedV1Caches, 400).unref();
-  setInterval(prewarmUnifiedV1Caches, 4 * 60_000).unref();
+  if (!process.env.VERCEL) {
+    setTimeout(prewarmUnifiedV1Caches, 400).unref();
+    setInterval(prewarmUnifiedV1Caches, 4 * 60_000).unref();
+  }
 
   return {
     getLiveHealthSummary: async (): Promise<string> => {

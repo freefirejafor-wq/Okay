@@ -6110,12 +6110,17 @@ async function startServer(serverless = false): Promise<express.Express> {
       }
     }
 
-    // Zero-Bandwidth Download Protection: never pipe large multi-GB download files through Vercel/Node;
-    // redirect client downloads directly to the upstream CDN (0 bytes server bandwidth & 0 MB storage).
-    if (isDownload && !/\.m3u8(\?|$)/i.test(targetUrl)) {
+    // Zero-Bandwidth Download & Stream Offload Protection:
+    // 1) Never pipe large multi-GB download files through Vercel/Node.
+    // 2) When ENABLE_V1_STREAM_PROXY=false, never pipe non-CF video bytes through Vercel Fluid Active CPU —
+    //    redirect straight to upstream CDN (0 bytes server bandwidth & ~0ms CPU).
+    const rawV1ProxyFlag = String(process.env.ENABLE_V1_STREAM_PROXY ?? '').trim().toLowerCase();
+    const serverStreamProxyDisabled =
+      rawV1ProxyFlag === 'false' || rawV1ProxyFlag === '0' || rawV1ProxyFlag === 'off' || rawV1ProxyFlag === 'no';
+    if ((isDownload || serverStreamProxyDisabled) && !/\.m3u8(\?|$)/i.test(targetUrl)) {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Referrer-Policy', 'no-referrer');
-      res.setHeader('X-CinePulse-Edge', 'REDIRECT-DIRECT-DOWNLOAD');
+      res.setHeader('X-CinePulse-Edge', isDownload ? 'REDIRECT-DIRECT-DOWNLOAD' : 'REDIRECT-DIRECT-OFFLOAD');
       res.redirect(302, targetUrl);
       return;
     }
@@ -6869,14 +6874,16 @@ async function startServer(serverless = false): Promise<express.Express> {
     }
   };
 
-  setInterval(() => {
-    const now = Date.now();
-    for (const [hash, sess] of iosHlsSessions.entries()) {
-      if (now - sess.lastAccess > 120_000) {
-        cleanupIosHlsSession(hash);
+  if (!process.env.VERCEL) {
+    setInterval(() => {
+      const now = Date.now();
+      for (const [hash, sess] of iosHlsSessions.entries()) {
+        if (now - sess.lastAccess > 120_000) {
+          cleanupIosHlsSession(hash);
+        }
       }
-    }
-  }, 30_000).unref();
+    }, 30_000).unref();
+  }
 
   const ensureIosHlsSession = async (targetUrl: string): Promise<IosHlsSession> => {
     const hash = crypto.createHash('sha1').update(targetUrl).digest('hex').slice(0, 16);
