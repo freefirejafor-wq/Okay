@@ -4,6 +4,7 @@ import { SUBSCRIPTION_PLANS, type SubscriptionPlan, type ZeroBloatApiKeyStore } 
 import { renderAdminPortalHtml } from './adminDashboardHtml.ts';
 import { renderClientTesterHtml } from './clientTesterHtml.ts';
 import { buildCloudflareEdgeUrl, isCloudflareEdgeEnabled } from './cloudflareEdge.ts';
+import { computeShieldSignature } from '../src/utils/securityShield.ts';
 import type { MovieCardItem, MovieDetailData, StreamSource, DirectDownloadButton } from '../src/types/cinema.ts';
 
 export const MB_PRIMARY_API = 'https://h5-api.aoneroom.com';
@@ -1600,8 +1601,16 @@ export function mountUnifiedApiV1AndAdmin(
       return;
     }
 
-    // Internal same-app web preview bypass when explicitly signed by the built-in client
-    const hasInternalSig = Boolean(req.headers['x-cp-sig']) && req.headers['x-cp-client'] === 'cp-web-v4';
+    // Internal same-app web preview bypass ONLY when cryptographically signed with a fresh timestamp (±5 min)
+    const sigHeader = String(req.headers['x-cp-sig'] || '').trim();
+    const tsHeader = String(req.headers['x-cp-ts'] || '').trim();
+    const tsNum = Number(tsHeader);
+    const isFreshTs = Number.isFinite(tsNum) && Math.abs(Date.now() - tsNum) <= 5 * 60_000;
+    const hasInternalSig =
+      Boolean(sigHeader) &&
+      isFreshTs &&
+      req.headers['x-cp-client'] === 'cp-web-v4' &&
+      sigHeader === computeShieldSignature(req.originalUrl || req.url || '/', tsHeader);
     const rawKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
 
     if (!rawKey && hasInternalSig) {
@@ -1724,8 +1733,8 @@ export function mountUnifiedApiV1AndAdmin(
   });
 
   // 0a. ULTRA-FAST KEY CHECK FOR CLOUDFLARE EDGE WORKER (Cached 60s at Cloudflare Edge)
-  app.get('/api/v1/key-check', (req: Request, res: Response) => {
-    const rec = (req as Request & { apiKeyRecord?: { plan?: string; label?: string } }).apiKeyRecord;
+  app.get('/api/v1/key-check', (_req: Request, res: Response) => {
+    const rec = (res.locals as { apiKeyRecord?: { plan?: string; label?: string } }).apiKeyRecord;
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, plan: rec?.plan || 'internal' });
   });
@@ -3012,7 +3021,13 @@ export function mountUnifiedApiV1AndAdmin(
         directOnly: true,
         sourceHint: 'movielinkbd',
       });
+      // Non-blocking startup chunk pre-warm on primary playable source so client playback starts in ~0ms
+      const topMlbdPlayable = directSources.find((s) => s.format === 'mp4' || s.format === 'mkv');
+      if (topMlbdPlayable?.url && (!topMlbdPlayable.proxyUrl || !topMlbdPlayable.proxyUrl.includes('workers.dev'))) {
+        bridge.prewarmStreamUrl?.(topMlbdPlayable.url);
+      }
       const clientDownloads = mapClientDownloadButtons(mlbdDetail.downloadButtons || [], apiOrigin, rawApiKey);
+      res.setHeader('Cache-Control', 'private, max-age=20');
       res.json({
         ok: true,
         source: 'movielinkbd',
@@ -3156,6 +3171,11 @@ export function mountUnifiedApiV1AndAdmin(
         directOnly: true,
         sourceHint: 'moviebox',
       });
+      // Non-blocking startup chunk pre-warm (first 512KB + 256KB tail moov atom) for instant 0ms video start!
+      const topMbPlayable = clientDirectSources.find((s) => s.format === 'mp4' || s.format === 'mkv');
+      if (topMbPlayable?.url) {
+        bridge.prewarmStreamUrl?.(topMbPlayable.url);
+      }
       const clientDownloads = mapClientDownloadButtons(playRes.buttons, apiOrigin, rawApiKey);
 
       let adFreeEmbeds: Array<{
@@ -3190,6 +3210,7 @@ export function mountUnifiedApiV1AndAdmin(
       }
 
       const defaultPlaybackHeaders = buildStreamPlaybackHeaders('', 'moviebox');
+      res.setHeader('Cache-Control', 'private, max-age=20');
       res.json({
         ok: true,
         source: 'moviebox',
