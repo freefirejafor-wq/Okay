@@ -5,7 +5,6 @@ import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import https from 'https';
-import os from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
@@ -190,15 +189,11 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
-const TERMUX_FFMPEG_BIN = process.env.PREFIX ? path.join(process.env.PREFIX, 'bin', 'ffmpeg') : '';
-const FFMPEG_BIN =
-  TERMUX_FFMPEG_BIN && fs.existsSync(TERMUX_FFMPEG_BIN)
-    ? TERMUX_FFMPEG_BIN
-    : fs.existsSync('/usr/bin/ffmpeg')
-      ? '/usr/bin/ffmpeg'
-      : fs.existsSync('/usr/local/bin/ffmpeg')
-        ? '/usr/local/bin/ffmpeg'
-        : 'ffmpeg';
+const FFMPEG_BIN = fs.existsSync('/usr/bin/ffmpeg')
+  ? '/usr/bin/ffmpeg'
+  : fs.existsSync('/usr/local/bin/ffmpeg')
+    ? '/usr/local/bin/ffmpeg'
+    : 'ffmpeg';
 
 function pruneCacheMap<K, V>(map: Map<K, V>, maxEntries: number): void {
   if (map.size <= maxEntries) return;
@@ -3784,10 +3779,10 @@ interface VirtualChunkCacheEntry {
 const mbStartupChunkCache = new Map<string, VirtualChunkCacheEntry>();
 const inFlightStartupPrewarms = new Set<string>();
 
-const VIRTUAL_CHUNK_0_BYTES = 512 * 1024; // 512KB fast first segment (~50ms transfer) for instant frame decode with low RAM
+const VIRTUAL_CHUNK_0_BYTES = 768 * 1024; // 768KB fast first segment (~70ms transfer) for instant frame decode
 const VIRTUAL_SEGMENT_1_END = 2304 * 1024; // Up to 2.25MB (Segment #1)
 const VIRTUAL_SEGMENT_2_END = 3840 * 1024; // Up to 3.75MB (Segment #2)
-const VIRTUAL_TAIL_BYTES = 256 * 1024; // Last 256KB of MP4 for 0ms end-of-file moov atom lookup
+const VIRTUAL_TAIL_BYTES = 512 * 1024; // Last 512KB of MP4 for 0ms end-of-file moov atom lookup
 
 const mbCdnHttpsAgent = new https.Agent({
   keepAlive: true,
@@ -3950,7 +3945,7 @@ function prewarmMovieBoxStartupChunk(targetUrl: string): void {
     try {
       const chunk0 = await fetchCdnByteRangeBuffer(targetUrl, 0, VIRTUAL_CHUNK_0_BYTES - 1, 4500);
       if (chunk0 && chunk0.buf.length > 32768 && chunk0.totalSize > 0) {
-        if (mbStartupChunkCache.size >= 10) {
+        if (mbStartupChunkCache.size >= 30) {
           const oldest = mbStartupChunkCache.keys().next().value;
           if (oldest) mbStartupChunkCache.delete(oldest);
         }
@@ -3960,7 +3955,7 @@ function prewarmMovieBoxStartupChunk(targetUrl: string): void {
           tailBuf: null,
           totalSize: chunk0.totalSize,
           contentType: chunk0.contentType,
-          expiresAt: Date.now() + 8 * 60_000,
+          expiresAt: Date.now() + 12 * 60_000,
         };
         mbStartupChunkCache.set(targetUrl, entry);
         prefetchParallelVirtualSegments(targetUrl, entry);
@@ -5267,7 +5262,6 @@ async function fetchMovieBoxDetail(rawPath: string): Promise<MovieDetailData> {
 
 async function startServer(serverless = false): Promise<express.Express> {
   const app = express();
-  app.set('trust proxy', true);
   app.disable('x-powered-by');
   const PORT = Number(process.env.PORT) || 3000;
 
@@ -5309,11 +5303,10 @@ async function startServer(serverless = false): Promise<express.Express> {
     if (!isUnifiedV1Route) {
       if (isOpenCorsMediaRoute) {
         res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
         res.setHeader(
           'Access-Control-Allow-Headers',
-          'Content-Type, Range, If-Range, Authorization, x-api-key, X-App-Package, X-Request-Lang, X-CP-Ts, X-CP-Sig, X-CP-Client'
+          'Content-Type, Range, Authorization, x-api-key, X-App-Package, X-CP-Ts, X-CP-Sig, X-CP-Client'
         );
         res.setHeader(
           'Access-Control-Expose-Headers',
@@ -5381,12 +5374,12 @@ async function startServer(serverless = false): Promise<express.Express> {
           const ct = r.headers.get('content-type') || 'image/jpeg';
           const ab = await r.arrayBuffer();
           const buf = Buffer.from(ab);
-          if (buf.length > 0 && buf.length < 400_000) {
-            pruneCacheMap(imageProxyCache, 40);
+          if (buf.length > 0 && buf.length < 700_000) {
+            pruneCacheMap(imageProxyCache, 180);
             imageProxyCache.set(targetImgUrl, {
               buf,
               contentType: ct,
-              expiresAt: Date.now() + 20 * 60_000,
+              expiresAt: Date.now() + 30 * 60_000,
             });
           }
           res.setHeader('Content-Type', ct);
@@ -5440,10 +5433,8 @@ async function startServer(serverless = false): Promise<express.Express> {
         req.path.startsWith('/api/ios-hls');
 
       // Allow licensed external Website / Android APK clients holding a valid API key to use stream/subtitle fallback routes
-      const authHeaderRaw = String(req.headers.authorization || '').trim();
-      const bearerStreamKey = authHeaderRaw.toLowerCase().startsWith('bearer ') ? authHeaderRaw.slice(7).trim() : '';
       const streamApiKey = isStreamOrSubRoute
-        ? String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || bearerStreamKey || '').trim()
+        ? String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim()
         : '';
       let isLicensedStreamClient = false;
       if (isStreamOrSubRoute && streamApiKey && activeApiKeyStore) {
@@ -6326,8 +6317,8 @@ async function startServer(serverless = false): Promise<express.Express> {
           res.end(chunk);
           return;
         }
-        // 1b. Open-ended Range request (Range: bytes=0-) -> serve prewarmed 512KB startup burst in 0ms!
-        if (Boolean(req.headers.range) && Number.isNaN(requestedEnd) && requestedStart === 0 && ramHit.buf.length >= 131072) {
+        // 1b. Open-ended initial request (Range: bytes=0- or no Range) -> serve prewarmed 768KB startup burst in 0ms!
+        if (Number.isNaN(requestedEnd) && requestedStart === 0 && ramHit.buf.length >= 131072) {
           const endIdx = ramHit.buf.length - 1;
           res.status(206);
           res.setHeader('Content-Type', ramHit.contentType || 'video/mp4');
@@ -6995,7 +6986,7 @@ async function startServer(serverless = false): Promise<express.Express> {
       if (oldest) cleanupIosHlsSession(oldest.hash);
     }
 
-    const dir = path.join(os.tmpdir(), `cp-hls-${hash}`);
+    const dir = path.join('/tmp', `cp-hls-${hash}`);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
 
@@ -7847,7 +7838,7 @@ async function startServer(serverless = false): Promise<express.Express> {
     });
   }
 
-  const httpServer = app.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, '0.0.0.0', () => {
     console.log(`CinePulse HD Cinema Server running on http://0.0.0.0:${PORT}`);
 
     // Start Telegram Admin Bot AFTER server is listening so webhook registration succeeds reliably on Render
@@ -7865,7 +7856,7 @@ async function startServer(serverless = false): Promise<express.Express> {
     }, 15 * 60_000).unref();
     setInterval(syncLiveCategories, 300_000).unref();
 
-    // Periodic 60-second RAM Sweeper + Termux OOM Guard: evicts expired entries & trims heavy buffers under memory pressure
+    // Periodic 60-second RAM Sweeper: actively evicts expired cache entries & Buffers so Render RAM stays flat & low!
     setInterval(() => {
       sweepExpiredCacheMap(catalogCache);
       sweepExpiredCacheMap(detailCache);
@@ -7877,20 +7868,8 @@ async function startServer(serverless = false): Promise<express.Express> {
       sweepExpiredCacheMap(mbCaptionCache);
       sweepExpiredCacheMap(mbSrtTextCache);
       sweepExpiredCacheMap(mbStartupChunkCache);
-      sweepExpiredCacheMap(imageProxyCache);
-      const nowSweep = Date.now();
-      for (const [ip, rl] of apiRateMap.entries()) {
-        if (!rl || rl.resetAt <= nowSweep) apiRateMap.delete(ip);
-      }
       pruneCacheMap(imdbIdCache, 120);
-      pruneCacheMap(tmdbIdCache, 120);
       pruneCacheMap(cinemetaSeasonsCache, 80);
-      const rssMb = process.memoryUsage().rss / (1024 * 1024);
-      if (rssMb > 260) {
-        pruneCacheMap(imageProxyCache, 10);
-        pruneCacheMap(mbStartupChunkCache, 4);
-        pruneCacheMap(mirrorHtmlCache, 12);
-      }
     }, 60_000).unref();
 
     // Automatic Keep-Alive Self-Ping (every 8 minutes when external URL is configured)
@@ -7912,14 +7891,6 @@ async function startServer(serverless = false): Promise<express.Express> {
         }).catch(() => {});
       }, 8 * 60 * 1000).unref();
     }
-  });
-
-  // Prevent zombie/hung sockets behind Cloudflare Tunnel / Termux mobile networks
-  httpServer.keepAliveTimeout = 65_000;
-  httpServer.headersTimeout = 66_000;
-  httpServer.requestTimeout = 30_000;
-  httpServer.on('error', (err: NodeJS.ErrnoException) => {
-    console.error('CinePulse HTTP server error:', err?.code || err?.message || err);
   });
 
   return app;

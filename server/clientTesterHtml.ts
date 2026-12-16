@@ -134,7 +134,7 @@ export function renderClientTesterHtml(): string {
       <div class="btn-row" id="qualityBtns"></div>
     </div>
     <div class="video-box">
-      <video id="previewVideo" controls playsinline preload="auto"></video>
+      <video id="previewVideo" controls playsinline preload="metadata"></video>
     </div>
     <div class="hint" id="playerHint"></div>
   </div>
@@ -315,34 +315,9 @@ export function renderClientTesterHtml(): string {
     }
 
     card.classList.remove('hidden');
-    let activeHls = null;
-    const destroyHls = () => {
-      if (activeHls) {
-        try { activeHls.destroy(); } catch {}
-        activeHls = null;
-      }
-    };
-    const ensureHlsLib = () =>
-      new Promise((resolve) => {
-        if (window.Hls) return resolve(window.Hls);
-        const s = document.createElement('script');
-        s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.18/dist/hls.min.js';
-        s.onload = () => resolve(window.Hls || null);
-        s.onerror = () => resolve(null);
-        document.head.appendChild(s);
-      });
-
-    const loadSource = (srcObj, activeIdx, tryDirectFallback) => {
-      destroyHls();
-      const primary = srcObj.proxyUrl || srcObj.url || '';
-      const fallback = (srcObj.proxyUrl && srcObj.url && srcObj.proxyUrl !== srcObj.url) ? srcObj.url : '';
-      const target = tryDirectFallback && fallback ? fallback : primary;
+    const loadSource = (srcObj) => {
+      const target = srcObj.proxyUrl || srcObj.url || '';
       if (!/^https?:\\/\\//i.test(target)) return;
-
-      Array.from(qBox.querySelectorAll('button')).forEach((b, i) => {
-        b.className = i === activeIdx ? '' : 'sec';
-      });
-
       const muteSec = Number(
         srcObj.muteIntroSeconds ||
         data.muteIntroSeconds ||
@@ -363,37 +338,12 @@ export function renderClientTesterHtml(): string {
       } else {
         video.muted = false;
       }
-
-      video.onerror = () => {
-        if (!tryDirectFallback && fallback) {
-          loadSource(srcObj, activeIdx, true);
-        }
-      };
-
-      const isHls = srcObj.format === 'hls' || srcObj.type === 'hls' || /\\.m3u8(\\?|$)/i.test(target);
-      if (isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
-        ensureHlsLib().then((HlsCtor) => {
-          if (HlsCtor && HlsCtor.isSupported()) {
-            activeHls = new HlsCtor({ enableWorker: true, lowLatencyMode: false, maxBufferLength: 20 });
-            activeHls.loadSource(target);
-            activeHls.attachMedia(video);
-            activeHls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
-              video.play().catch(() => {});
-            });
-          } else {
-            video.src = target;
-            video.play().catch(() => {});
-          }
-        });
-      } else {
-        video.src = target;
-        video.play().catch(() => {});
-      }
-
+      video.src = target;
+      video.play().catch(() => {});
       const isEdge = target.includes('workers.dev');
       $('playerHint').textContent =
         'Playing: ' + (srcObj.qualityLabel || srcObj.name || 'Direct Stream') +
-        (isEdge ? ' · Cloudflare Edge (0 Server Load)' : tryDirectFallback ? ' · Direct CDN Fallback' : ' · Instant Stream Ready') +
+        (isEdge ? ' · Cloudflare Edge (0 Server Load)' : ' · Direct/Proxy Ready') +
         (muteSec > 0 ? ' · Auto-Mute Intro: 0-' + muteSec + 's' : '') +
         ' · APK Direct CDN URL: ' + (srcObj.url || '').slice(0, 85);
     };
@@ -402,11 +352,11 @@ export function renderClientTesterHtml(): string {
       const btn = document.createElement('button');
       btn.className = idx === 0 ? '' : 'sec';
       btn.textContent = (srcObj.quality ? srcObj.quality + 'p' : srcObj.qualityLabel || 'HD') + (idx === 0 ? ' (Play)' : '');
-      btn.addEventListener('click', () => loadSource(srcObj, idx, false));
+      btn.addEventListener('click', () => loadSource(srcObj));
       qBox.appendChild(btn);
     });
 
-    loadSource(playable[0], 0, false);
+    loadSource(playable[0]);
     try {
       card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch {}
@@ -479,31 +429,25 @@ export function renderClientTesterHtml(): string {
     if (ok && data && data.clientPlan) {
       const cp = data.clientPlan;
       let expText = 'Lifetime';
-      if (cp.expiresAt && String(cp.expiresAt).toLowerCase() !== 'lifetime') {
+      if (cp.expiresAt) {
         const expMs = new Date(cp.expiresAt).getTime();
-        if (Number.isFinite(expMs)) {
-          const remMs = expMs - Date.now();
-          if (remMs <= 0) {
-            expText = 'Expired';
-          } else if (remMs < 3600000) {
-            expText = Math.max(1, Math.ceil(remMs / 60000)) + 'm left';
-          } else if (remMs < 86400000) {
-            const hrs = Math.floor(remMs / 3600000);
-            const mins = Math.floor((remMs % 3600000) / 60000);
-            expText = hrs + 'h ' + mins + 'm left';
-          } else {
-            const days = Math.floor(remMs / 86400000);
-            const hrs = Math.floor((remMs % 86400000) / 3600000);
-            expText = days + 'd ' + hrs + 'h left (' + new Date(expMs).toISOString().slice(0, 10) + ')';
-          }
+        const remMs = expMs - Date.now();
+        if (remMs <= 0) {
+          expText = 'Expired';
+        } else if (remMs < 3600000) {
+          expText = Math.max(1, Math.ceil(remMs / 60000)) + 'm left';
+        } else if (remMs < 86400000) {
+          const hrs = Math.floor(remMs / 3600000);
+          const mins = Math.floor((remMs % 3600000) / 60000);
+          expText = hrs + 'h ' + mins + 'm left';
+        } else {
+          const days = Math.floor(remMs / 86400000);
+          const hrs = Math.floor((remMs % 86400000) / 3600000);
+          expText = days + 'd ' + hrs + 'h left (' + new Date(expMs).toISOString().slice(0, 10) + ')';
         }
       }
-      const isUnlimitedDaily =
-        Boolean(cp.unlimitedDaily) ||
-        String(cp.dailyLimit || '').toLowerCase() === 'unlimited' ||
-        Number(cp.dailyLimit) === 0;
-      const dailyNum = Number(cp.dailyLimit);
-      const dailyText = isUnlimitedDaily || !Number.isFinite(dailyNum)
+      const dailyNum = Number(cp.dailyLimit || 0);
+      const dailyText = dailyNum === 0
         ? 'Unlimited'
         : dailyNum.toLocaleString() + (quotaLeft !== null && quotaLeft !== 'unlimited' ? ' (Left: ' + quotaLeft + ')' : '');
       info.textContent =
