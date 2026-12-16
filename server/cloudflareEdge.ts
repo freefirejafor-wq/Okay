@@ -37,7 +37,12 @@ export function canCloudflareOffloadStreamUrl(targetUrl: string): boolean {
   if (!isCloudflareEdgeEnabled()) return false;
   try {
     const host = new URL(targetUrl).hostname.toLowerCase();
-    if (host === 'hakunaymatata.com' || host.endsWith('.hakunaymatata.com')) {
+    if (
+      host === 'hakunaymatata.com' ||
+      host.endsWith('.hakunaymatata.com') ||
+      host === 'valiw.com' ||
+      host.endsWith('.valiw.com')
+    ) {
       return false;
     }
     return true;

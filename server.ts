@@ -5267,6 +5267,7 @@ async function fetchMovieBoxDetail(rawPath: string): Promise<MovieDetailData> {
 
 async function startServer(serverless = false): Promise<express.Express> {
   const app = express();
+  app.set('trust proxy', true);
   app.disable('x-powered-by');
   const PORT = Number(process.env.PORT) || 3000;
 
@@ -5308,10 +5309,11 @@ async function startServer(serverless = false): Promise<express.Express> {
     if (!isUnifiedV1Route) {
       if (isOpenCorsMediaRoute) {
         res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
         res.setHeader(
           'Access-Control-Allow-Headers',
-          'Content-Type, Range, Authorization, x-api-key, X-App-Package, X-CP-Ts, X-CP-Sig, X-CP-Client'
+          'Content-Type, Range, If-Range, Authorization, x-api-key, X-App-Package, X-Request-Lang, X-CP-Ts, X-CP-Sig, X-CP-Client'
         );
         res.setHeader(
           'Access-Control-Expose-Headers',
@@ -5438,8 +5440,10 @@ async function startServer(serverless = false): Promise<express.Express> {
         req.path.startsWith('/api/ios-hls');
 
       // Allow licensed external Website / Android APK clients holding a valid API key to use stream/subtitle fallback routes
+      const authHeaderRaw = String(req.headers.authorization || '').trim();
+      const bearerStreamKey = authHeaderRaw.toLowerCase().startsWith('bearer ') ? authHeaderRaw.slice(7).trim() : '';
       const streamApiKey = isStreamOrSubRoute
-        ? String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim()
+        ? String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || bearerStreamKey || '').trim()
         : '';
       let isLicensedStreamClient = false;
       if (isStreamOrSubRoute && streamApiKey && activeApiKeyStore) {
@@ -6322,8 +6326,8 @@ async function startServer(serverless = false): Promise<express.Express> {
           res.end(chunk);
           return;
         }
-        // 1b. Open-ended initial request (Range: bytes=0- or no Range) -> serve prewarmed 768KB startup burst in 0ms!
-        if (Number.isNaN(requestedEnd) && requestedStart === 0 && ramHit.buf.length >= 131072) {
+        // 1b. Open-ended Range request (Range: bytes=0-) -> serve prewarmed 512KB startup burst in 0ms!
+        if (Boolean(req.headers.range) && Number.isNaN(requestedEnd) && requestedStart === 0 && ramHit.buf.length >= 131072) {
           const endIdx = ramHit.buf.length - 1;
           res.status(206);
           res.setHeader('Content-Type', ramHit.contentType || 'video/mp4');

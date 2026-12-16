@@ -523,8 +523,11 @@ export function mountUnifiedApiV1AndAdmin(
 
   function getPublicApiOrigin(req: Request): string {
     const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-    const reqProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-    if (reqHost && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqHost)) {
+    const isLocalHost = /^(localhost|127\.0\.0\.1|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(reqHost);
+    const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim().toLowerCase();
+    // Force HTTPS for public domains behind Cloudflare Tunnel/reverse proxies so HTTPS websites never hit Mixed Content blocks
+    const reqProto = !isLocalHost ? 'https' : rawProto === 'https' ? 'https' : 'http';
+    if (reqHost && !isLocalHost) {
       return `${reqProto}://${reqHost}`.replace(/\/+$/, '');
     }
     const hfSpaceUrl = process.env.SPACE_HOST
@@ -1587,10 +1590,11 @@ export function mountUnifiedApiV1AndAdmin(
   app.use('/api/v1', async (req: Request, res: Response, next: NextFunction) => {
     // Universal CORS (*) for all external Website, WebView, and Mobile clients using API keys
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Range, Authorization, x-api-key, X-App-Package, x-cp-sig, x-cp-client'
+      'Content-Type, Range, If-Range, Authorization, x-api-key, X-App-Package, X-Request-Lang, Cache-Control, Pragma, x-cp-ts, x-cp-sig, x-cp-client'
     );
     res.setHeader(
       'Access-Control-Expose-Headers',
@@ -1611,7 +1615,9 @@ export function mountUnifiedApiV1AndAdmin(
       isFreshTs &&
       req.headers['x-cp-client'] === 'cp-web-v4' &&
       sigHeader === computeShieldSignature(req.originalUrl || req.url || '/', tsHeader);
-    const rawKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
+    const authHdr = String(req.headers.authorization || '').trim();
+    const bearerKey = authHdr.toLowerCase().startsWith('bearer ') ? authHdr.slice(7).trim() : '';
+    const rawKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || bearerKey || '').trim();
 
     if (!rawKey && hasInternalSig) {
       next();
@@ -2958,7 +2964,9 @@ export function mountUnifiedApiV1AndAdmin(
     const lang = String(req.query.lang || 'Original Audio').trim();
     const includeEmbeds = String(req.query.includeEmbeds || '0') === '1';
     const apiOrigin = getPublicApiOrigin(req);
-    const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || '').trim();
+    const streamAuthHdr = String(req.headers.authorization || '').trim();
+    const streamBearerKey = streamAuthHdr.toLowerCase().startsWith('bearer ') ? streamAuthHdr.slice(7).trim() : '';
+    const rawApiKey = String(req.headers['x-api-key'] || req.query.api_key || req.query.apiKey || streamBearerKey || '').trim();
 
     const serveMlbdDirectStream = async (mlbdPath: string): Promise<void> => {
       const mlbdDetail = await bridge.fetchMlbdDetail(mlbdPath, titleQuery);
